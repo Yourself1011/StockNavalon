@@ -43,15 +43,15 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
                    help="tie-break toward a quicker win (or a slower loss) by the "
                         "predicted turns left")
     g.add_argument("--turn-search", nargs="+", default=turn_search, metavar="off|N",
-                   help="turn search (notes/design.md section 9): past End Turn, whole "
-                        "turns sampled from the policy; a node below the root searches "
-                        "command by command once N simulations went through it (0: until "
-                        "End Turn), off for command search. One value for every side, or "
-                        "one per side (or seat) where the tool has several")
+                   help="turn search (notes/design.md section 9): lines end only at turn "
+                        "boundaries; a node below the root, either side's, has the policy "
+                        "pick its command until N simulations went through it, then PUCT "
+                        "(0: PUCT everywhere), off for command search. One value for every "
+                        "side, or one per side (or seat) where the tool has several")
     g.add_argument("--replies", nargs="+", default=replies, choices=list(REPLIES),
-                   help="turn search: how the opponent's replies are drawn: sampled from "
-                        "the policy, the likely one first then sampled, or the likely one "
-                        "then discrepancy turns (search.h, SearchConfig::replies). One per "
+                   help="turn search: how the policy picks a node's command, for either "
+                        "side: sampled, the likely one first then sampled, or the likely one "
+                        "then the cheapest untried (search.h, SearchConfig::replies). One per "
                         "side, as --turn-search")
     g.add_argument("--backup", nargs="+", default=None, choices=list(BACKUPS),
                    help="how a node's value comes from its children: the mean of its "
@@ -60,7 +60,7 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
                         "One per side, as --turn-search")
     g.add_argument("--transpositions", nargs="+", default=None, choices=["on", "off"],
                    help="one node per position, whichever order of commands reached it "
-                        "(SearchConfig::transpositions; command search only). One per "
+                        "(SearchConfig::transpositions; with turn search too). One per "
                         "side, as --turn-search")
     g.add_argument("--evaluations", type=int, default=None,
                    help="the budget per determinized game in network evaluations "

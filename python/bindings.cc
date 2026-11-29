@@ -720,7 +720,7 @@ std::string sideName(SideKind kind) {
 // fields and defaults the C++ structs' (one place for each setting)
 void bindConfigs(nb::module_ &m) {
     nb::enum_<SearchConfig::Replies>(m, "Replies",
-                                     "Turn search: how the opponent's replies are drawn "
+                                     "Turn search: how the policy picks a command "
                                      "(search.h, SearchConfig::replies).")
         .value("SAMPLED", SearchConfig::Replies::SAMPLED)
         .value("LIKELY_FIRST", SearchConfig::Replies::LIKELY_FIRST)
@@ -759,15 +759,13 @@ void bindConfigs(nb::module_ &m) {
         .def_rw("win_sooner", &SearchConfig::winSooner)
         .def_rw("turn_search", &SearchConfig::turnSearch)
         .def_rw("command_visits", &SearchConfig::commandVisits)
-        .def_rw("turn_widening", &SearchConfig::turnWidening)
-        .def_rw("turn_widening_power", &SearchConfig::turnWideningPower)
         .def_rw("turn_temperature", &SearchConfig::turnTemperature)
         .def_rw("max_turn_commands", &SearchConfig::maxTurnCommands)
         .def_rw("count_evaluations", &SearchConfig::countEvaluations)
         .def_rw("replies", &SearchConfig::replies,
-                "turn search: how the opponent's replies are drawn (Replies)")
+                "turn search: how the policy picks a command, for either side (Replies)")
         .def_rw("transpositions", &SearchConfig::transpositions,
-                "one node per position, whichever order reached it (command search)")
+                "one node per position, whichever order of commands reached it")
         .def_rw("backup", &SearchConfig::backup,
                 "how a node's value comes from its children's (Backup)");
     m.def("regularized_policy", &regularizedPolicy, "prior"_a, "q"_a, "lambda_"_a,
@@ -1053,6 +1051,10 @@ void bindSearch(nb::module_ &m) {
                         d.simulations ? static_cast<double>(d.reachedOpponent) / d.simulations : 0.0;
                     side["mean_turns"] = d.simulations ? static_cast<double>(d.turns) / d.simulations : 0.0;
                     side["evaluations"] = d.evaluations;
+                    side["merged"] = d.merged;
+                    side["made"] = d.made;
+                    side["transposition_hits"] =
+                        d.merged + d.made ? static_cast<double>(d.merged) / (d.merged + d.made) : 0.0;
                     out.append(side);
                 }
                 return out;
@@ -1060,7 +1062,9 @@ void bindSearch(nb::module_ &m) {
             "Per side: simulations so far, their mean depth in moves below "
             "the root (a sampled turn is one), the share that reached the "
             "opponent's turn, their mean turn changes (turn search reaches "
-            "further), and the network evaluations asked for.")
+            "further), the network evaluations asked for, and with transpositions "
+            "the positions found already in the tree (merged) and new (made), "
+            "with merged's share as transposition_hits.")
         .def_prop_ro("finished_games", &SelfPlaySession::finishedGames)
         .def(
             "pending_inputs",

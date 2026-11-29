@@ -579,7 +579,7 @@ TEST_CASE("turn search: lines reach further turns, within an evaluation budget")
     CHECK(meanTurns[1] > 0.5);
 }
 
-TEST_CASE("turn search: tree reuse keeps the sampled turns below the played move") {
+TEST_CASE("turn search: tree reuse keeps the policy's lines below the played move as visits of its moves") {
     Game game = makeGame(bigMap());
     game.players[0].stars = 30;
     ScoreEvaluator evaluator;
@@ -598,16 +598,22 @@ TEST_CASE("turn search: tree reuse keeps the sampled turns below the played move
     REQUIRE(best >= 0);
     REQUIRE(first.visits[best] > 3);
     REQUIRE(search.reuse(first.moves[best], config));
+    // every line through the played move went on within the turn, its first
+    // ones picked by the policy: all of them are visits of the new root's
+    // moves, none lost when it went over to PUCT
+    SearchResult kept = search.result(0);
+    int total = 0;
+    for (int v : kept.visits) {
+        total += v;
+    }
+    CHECK(total == first.visits[best]);
     run(search, evaluator);
     SearchResult second = search.result(0);
-    int total = 0;
+    total = 0;
     for (int v : second.visits) {
         total += v;
     }
-    // the new root's first visits (fewer than commandVisits) went through
-    // sampled completions of the turn, not its moves
-    CHECK(total <= config.simulations - 1);
-    CHECK(total >= config.simulations - 1 - config.commandVisits);
+    CHECK(total == config.simulations - 1);
 }
 
 TEST_CASE("a budget in evaluations ends even when every line ends in a known result") {
@@ -693,7 +699,7 @@ TEST_CASE("backing up by the regularized policy leans toward the opponent's best
     CHECK(backed[2] < backed[0] - 0.1);
 }
 
-TEST_CASE("the opponent's replies: the most likely first, then distinct deviations from it") {
+TEST_CASE("the policy's turns: the most likely first, then distinct deviations from it") {
     // their warrior on the player's capital, the capture by far the likeliest
     // command: the most likely reply is the capture alone
     Game game = emptyGame();
@@ -703,12 +709,13 @@ TEST_CASE("the opponent's replies: the most likely first, then distinct deviatio
     for (SearchConfig::Replies replies :
          {SearchConfig::Replies::LIKELY_FIRST, SearchConfig::Replies::DISCREPANCY}) {
         CAPTURE(static_cast<int>(replies));
-        SearchConfig config = turnSearchConfig(0);
+        // the policy picking every command below the root
+        SearchConfig config = turnSearchConfig(1000);
         config.simulations = 40;
         config.replies = replies;
         BatchedSearch s({&game}, {Beliefs{}}, config, 3);
         run(s, evaluator);
-        std::vector<std::vector<Command>> drawn = s.replies(0, end);
+        std::vector<std::vector<Command>> drawn = s.turns(0, end);
         REQUIRE(drawn.size() >= 3);
         CHECK(drawn[0] == std::vector<Command>{{CAPTURE, game.index(1, 1)}});
         if (replies == SearchConfig::Replies::DISCREPANCY) {
@@ -722,6 +729,29 @@ TEST_CASE("the opponent's replies: the most likely first, then distinct deviatio
             }
         }
     }
+}
+
+TEST_CASE("turn search treats both sides alike: the opponent's well-visited reply goes command by command") {
+    // their warrior on the player's capital, every command equally likely:
+    // the policy alone mostly misses the capture, PUCT over the opponent's
+    // commands finds it, as it would the player's own
+    Game game = emptyGame();
+    addUnit(game, 1, UnitTypes::WARRIOR, 1, 1);
+    ScoreEvaluator evaluator;
+    double value[2];
+    int k = 0;
+    for (int commandVisits : {1000, 2}) {
+        CAPTURE(commandVisits);
+        SearchConfig config = turnSearchConfig(commandVisits);
+        config.simulations = 200;
+        config.horizon = 1;
+        SearchResult r = search(game, Beliefs{}, evaluator, config, 5);
+        value[k++] = valueOf(r, ENDTURN);
+    }
+    MESSAGE("End Turn's value: " << value[0] << " with the policy only, " << value[1]
+                                 << " going over to PUCT");
+    CHECK(value[0] > -0.6);
+    CHECK(value[1] < -0.8);
 }
 
 TEST_CASE("every way of drawing replies and backing up stays within budget, and reuses its trees") {
@@ -804,4 +834,41 @@ TEST_CASE("with transpositions, a position reached in another order is one node,
     }
     MESSAGE("mean depth: " << depth[0] << " without, " << depth[1] << " with transpositions");
     CHECK(depth[1] > depth[0]);
+}
+
+TEST_CASE("turn search with transpositions: one node per position, within turns too") {
+    Game game = emptyGame();
+    for (auto [x, y] : std::vector<std::pair<int, int>>{{1, 3}, {3, 1}, {3, 3}, {2, 5}}) {
+        addUnit(game, 0, UnitTypes::WARRIOR, x, y);
+    }
+    addUnit(game, 1, UnitTypes::WARRIOR, 6, 4);
+    addUnit(game, 1, UnitTypes::WARRIOR, 4, 6);
+    ScoreEvaluator evaluator;
+    EncodingConfig encoding;
+    Beliefs beliefs = priorBeliefs(makeView(game, 0));
+    int nodes[2];
+    for (bool merge : {false, true}) {
+        CAPTURE(merge);
+        SearchConfig config{.simulations = 300, .samples = 1, .horizon = 3};
+        config.turnSearch = true;
+        config.commandVisits = 8;
+        config.transpositions = merge;
+        BatchedSearch search({&game}, {beliefs}, config, 5);
+        run(search, evaluator);
+        BatchedSearch::PositionCounts counts = search.positionCounts(0, encoding);
+        nodes[merge] = counts.nodes;
+        if (merge) {
+            CHECK(counts.exact == counts.nodes);
+            SearchResult result = search.result(0);
+            Command played = result.moves[result.chosen >= 0 ? result.chosen : 0];
+            if (search.reuse(played, config)) {
+                run(search, evaluator);
+                BatchedSearch::PositionCounts again = search.positionCounts(0, encoding);
+                CHECK(again.exact == again.nodes);
+            }
+        } else {
+            CHECK(counts.exact < counts.nodes);
+        }
+    }
+    MESSAGE("nodes: " << nodes[0] << " without, " << nodes[1] << " with transpositions");
 }

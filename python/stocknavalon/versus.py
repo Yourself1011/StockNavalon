@@ -48,14 +48,16 @@ def load_side(path: str, device: torch.device, live: bool, channels: int,
     return model.eval(), f"{path} ({kind}, {steps} steps)"
 
 
-def decided_share(won: int, lost: int) -> str:
+def decided_share(won: int, lost: int, paired: float | None = None) -> str:
     decided = won + lost
     if not decided:
         return "no decided games"
     share = won / decided
-    # a rough 95% interval on the share of decided games won
+    # a rough 95% interval on the share of decided games won, as if every
+    # game were independent; and by pairs of games (evaluate.paired_margin)
     margin = 1.96 * math.sqrt(share * (1 - share) / decided)
-    return f"{won}–{lost} of {decided} decided ({100 * share:.0f}% ± {100 * margin:.0f})"
+    by_pairs = f", by pairs ± {100 * paired:.0f}" if paired is not None and paired == paired else ""
+    return f"{won}–{lost} of {decided} decided ({100 * share:.0f}% ± {100 * margin:.0f}{by_pairs})"
 
 
 def side_won(r: pe.GameRecord) -> int | None:
@@ -141,7 +143,7 @@ def main():
     won, lost = result["captures"], result["was_captured"]
     print(f"\nfull match, {result['games']} games to turn {args.max_turns}, "
           f"{result['seconds'] / 60:.0f} min:")
-    print(f"  A {decided_share(won, lost)}; {100 * result['win_rate']:.0f}% counting "
+    print(f"  A {decided_share(won, lost, result['paired_margin'])}; {100 * result['win_rate']:.0f}% counting "
           f"undecided games by score")
     verdict = gate_verdict(result, args.gate_threshold, args.gate_min_decided)
     print(f"  as a gate's verdict on all of them: {verdict}")

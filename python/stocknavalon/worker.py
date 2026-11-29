@@ -7,7 +7,8 @@ thread of the run, as before.
 
 The two sides talk through two queues (multiprocessing's, or the standard
 library's for a thread):
-- to the worker: ("best",) reload best.pt, the best network having changed;
+- to the worker: ("best",) reload its network (best.pt, or with --self-play latest
+  selfplay.pt), it having changed;
   ("fog", share) the share of games to start with fog; ("stop",).
 - from it: ("progress", positions evaluated since the last report);
   ("games", kept, held, games, evaluated): finished games as text
@@ -15,7 +16,7 @@ library's for a thread):
   ("measures", {...}) after each batch of games; ("error", traceback).
 
 Nothing on the GPU crosses between processes: the worker loads the best
-network from the run's best.pt itself.
+network from the run's best.pt (or selfplay.pt) itself.
 """
 
 from __future__ import annotations
@@ -46,6 +47,9 @@ ACTIVITY_GAMES = 128
 # the latest results kept against each pool network, for prioritized draws
 POOL_RESULTS = 50
 
+
+# what self-play plays with --self-play latest: the training network's average
+SELF_PLAY_FILE = "selfplay.pt"
 
 def self_play_settings(args: argparse.Namespace, fog_share: float) -> pe.SelfPlayConfig:
     """Self-play's settings from the run's flags (also the bootstrap's, with
@@ -98,7 +102,8 @@ def pool_snapshots(run_dir: str, size: int, best_steps: int | None) -> list[str]
 class Worker:
     """Self-play, continuously, with the best network only: its own copy,
     reloaded from best.pt when the run says it changed, so a bad stretch of
-    training never reaches the games."""
+    training never reaches the games (or with --self-play latest from
+    selfplay.pt, the training network's average, refreshed on a schedule)."""
 
     def __init__(self, args: argparse.Namespace, seed: int, decided: list[bool],
                  gpu_lock=None):
@@ -106,7 +111,10 @@ class Worker:
         self.device = torch.device(args.device) if args.device else pick_device()
         self.encoding = pe.Encoding()
         self.gpu_lock = gpu_lock
-        self.best_path = os.path.join(args.dir, "best.pt")
+        # the network to play: the best, or with --self-play latest the
+        # training network's average the run keeps there
+        self.best_path = os.path.join(args.dir, SELF_PLAY_FILE if getattr(
+            args, "self_play", "best") == "latest" else "best.pt")
         self.model = self._network()
         self.best_steps = self._load_best()
         self.fog_share = 1.0

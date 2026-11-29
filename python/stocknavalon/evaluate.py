@@ -17,6 +17,7 @@ like games at the turn limit. After `max_minutes` the rest end at once.
 from __future__ import annotations
 
 import contextlib
+import math
 import sys
 import time
 from typing import Any
@@ -28,6 +29,31 @@ import polyengine as pe
 
 from .model import Network
 from .selfplay import alternate
+
+
+def paired_margin(records: list[pe.GameRecord]) -> float:
+    """A 95% interval's half-width on side 0's share of decided games, with
+    each map's pair of games (or a lone game) as one draw: a pair shares its
+    map and tribes, with the seats swapped, so its two results go together
+    (often one each, whoever is stronger), and the games aren't independent.
+    The spread of a ratio over clusters; nan with fewer than two."""
+    groups: dict[tuple, list[int]] = {}
+    for r in records:
+        seat = 0 if r.seat_zero_side == 0 else 1
+        # (a record without them, its own group)
+        key = ((r.game_seed, r.map_type, tuple(r.tribes)) if hasattr(r, "game_seed")
+               else id(r))
+        won_decided = groups.setdefault(key, [0, 0])
+        if r.winner >= 0:
+            won_decided[0] += r.winner == seat
+            won_decided[1] += 1
+    clusters = [g for g in groups.values() if g[1]]
+    decided = sum(d for _, d in clusters)
+    if len(clusters) < 2:
+        return math.nan
+    share = sum(w for w, _ in clusters) / decided
+    spread = sum((w - share * d) ** 2 for w, d in clusters) * len(clusters) / (len(clusters) - 1)
+    return 1.96 * math.sqrt(spread) / decided
 
 
 def score_games(records: list[pe.GameRecord]) -> dict[str, Any]:
@@ -52,7 +78,9 @@ def score_games(records: list[pe.GameRecord]) -> dict[str, Any]:
             "captured_percent": round(100 * captured / n, 1) if n else None,
             "was_captured_percent": round(100 * (decided - captured) / n, 1) if n else None,
             # the counts, for gating, which judges on decided games alone
-            "captures": int(captured), "was_captured": int(decided - captured)}
+            "captures": int(captured), "was_captured": int(decided - captured),
+            # the interval on the decided share, by pairs (paired_margin)
+            "paired_margin": round(paired_margin(records), 3)}
 
 
 @torch.no_grad()
@@ -175,10 +203,14 @@ def combined_depth(stats: list[list[dict[str, float]]]) -> list[dict[str, float]
     for sides in zip(*stats):
         simulations = sum(d["simulations"] for d in sides)
         side = {"simulations": simulations,
-                "evaluations": sum(d["evaluations"] for d in sides)}
+                "evaluations": sum(d["evaluations"] for d in sides),
+                "merged": sum(d.get("merged", 0) for d in sides),
+                "made": sum(d.get("made", 0) for d in sides)}
         for key in ("mean_depth", "reached_opponent", "mean_turns"):
             side[key] = (sum(d[key] * d["simulations"] for d in sides) / simulations
                          if simulations else 0.0)
+        reached = side["merged"] + side["made"]
+        side["transposition_hits"] = side["merged"] / reached if reached else 0.0
         out.append(side)
     return out
 

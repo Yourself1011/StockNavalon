@@ -205,7 +205,6 @@ BatchedSearch::BatchedSearch(const std::vector<const Game *> &gameList,
                 continue;
             }
             Tree tree{.game = i, .rng = std::mt19937_64(seeds())};
-            // at most one new node a simulation, so references stay valid
             tree.nodes.reserve(config.simulations + 2);
             LegalMoves legal(*sample);
             addRoot(tree, makeNode(std::move(*sample), legal, 0));
@@ -230,9 +229,6 @@ double BatchedSearch::meanUtility(const Node &node) const {
     double sum = node.utility;
     for (std::size_t a = 0; a < node.moves.size(); a++) {
         sum += node.utilityTotal[a];
-    }
-    for (double t : node.turnUtilityTotal) {
-        sum += t;
     }
     return sum / (1 + node.parentVisits);
 }
@@ -272,59 +268,45 @@ BatchedSearch::Node BatchedSearch::makeNode(Game game, LegalMoves legal,
 
 bool BatchedSearch::descend(Tree &tree) {
     profiling::Timer timer(profiling::DESCEND);
-    while (budgetLeft(tree)) {
+    // a simulation carrying on within a turn finishes, even past the budget
+    while (tree.resume >= 0 || budgetLeft(tree)) {
         int n = 0;
         if (tree.resume >= 0) {
-            // carrying on below a sampled turn drawn again
+            // carrying on from a node just evaluated within a turn
             n = std::exchange(tree.resume, -1);
         } else {
             tree.path.clear();
         }
         while (true) {
             Node &node = tree.nodes[n];
-            if (!node.evaluated || node.terminal || node.atHorizon || node.moves.empty()) {
-                noteLeaf(tree, n);
-            }
             if (!node.evaluated) {
                 tree.waiting = n;
                 return true;
             }
             if (node.terminal || node.atHorizon || node.moves.empty()) {
+                noteLeaf(tree, n);
                 backup(tree, n, node.value, node.utility);
                 tree.simulations++;
                 break;
             }
-            if (n != 0 && sampledTurns(node)) {
-                int next = turnMove(tree, n);
-                if (next == TURN_WAITING) {
-                    return true;
-                }
-                if (next == TURN_DONE) {
-                    break;
-                }
-                n = next;
-                continue;
-            }
             int best = 0;
-            if (n == 0 && config.gumbel) {
+            if (policyPicks(node, n)) {
+                best = policyMove(tree, n);
+            } else if (n == 0 && config.gumbel) {
                 best = gumbelRootMove(tree);
             } else {
                 // PUCT: the most promising move, balancing value and prior
                 double scale = config.exploration *
                                std::sqrt(std::max(1, node.parentVisits));
                 // what a move not tried yet counts as: the node's value so far
-                // (its own evaluation and everything backed up through it,
-                // sampled turns included), less a reduction growing with the
-                // prior already explored
+                // (its own evaluation and everything backed up through it),
+                // less a reduction growing with the prior already explored
                 double explored = 0, sum = node.utility;
                 for (std::size_t a = 0; a < node.moves.size(); a++) {
                     if (node.visits[a]) {
                         explored += node.prior[a];
                         sum += node.utilityTotal[a];
                     }
-                }
-                for (double t : node.turnUtilityTotal) {
-                    sum += t;
                 }
                 double estimate = config.backup == SearchConfig::Backup::MEAN
                                       ? sum / (1 + node.parentVisits)
@@ -364,18 +346,24 @@ bool BatchedSearch::descend(Tree &tree) {
                     std::none_of(tree.path.begin(), tree.path.end(),
                                  [&](const auto &step) { return step.first == known->second; })) {
                     node.child[best] = known->second;
+                    depthStats.merged++;
                 } else {
                     bool newTurn = game.currentPlayer != node.toMove;
                     int crossed = node.crossed + newTurn;
+                    int turnCommands = newTurn ? 0 : node.turnCommands + 1;
                     Node made = makeNode(std::move(game), std::move(legal), crossed);
                     made.hash = hash;
+                    made.turnStart = newTurn;
+                    made.turnCommands = turnCommands;
+                    // node may move with the push (a turn search simulation
+                    // makes a node per command): only n from here
                     tree.nodes.push_back(std::move(made));
+                    depthStats.made++;
                     laps.mark(profiling::NODE_MAKE);
                     int index = static_cast<int>(tree.nodes.size()) - 1;
                     if (merging()) {
                         tree.positions.try_emplace(hash, index);
                     }
-                    // push_back may not move nodes (reserved), but re-fetch anyway
                     tree.nodes[n].child[best] = index;
                 }
             }
@@ -415,213 +403,92 @@ void BatchedSearch::noteLeaf(const Tree &tree, int n) {
     depthStats.turns += node.crossed;
 }
 
-bool BatchedSearch::sampledTurns(const Node &node) const {
-    return config.turnSearch && (node.crossed > 0 || node.parentVisits < config.commandVisits);
+bool BatchedSearch::policyPicks(const Node &node, int n) const {
+    return config.turnSearch && n != 0 && node.parentVisits < config.commandVisits;
 }
 
-int BatchedSearch::turnMove(Tree &tree, int n) {
-    Node &node = tree.nodes[n];
-    int drawn = std::accumulate(node.turnCount.begin(), node.turnCount.end(), 0);
-    double allowed = config.turnWidening *
-                     std::pow(node.parentVisits + 1.0, config.turnWideningPower);
-    if (drawn == 0 || drawn < allowed) {
-        // a new turn: its first command from the node's own priors, so with
-        // no evaluation of its own
-        tree.sampling = Sampling{.node = n, .game = node.game, .legal = node.legal};
-        Sampling &s = *tree.sampling;
-        bool replies = repliesAt(tree, node);
-        if (replies && drawn == 0) {
-            // the most likely reply first
-            s.likely = true;
-            int next = sampleStep(tree, likelyCommand(tree, node.moves, node.prior));
-            return next == TURN_SAMPLING ? TURN_WAITING : next;
-        }
-        if (replies && config.replies == SearchConfig::Replies::DISCREPANCY &&
-            !node.deviations.empty()) {
-            // the deviation giving up the least: the earlier turn to its
-            // step, then the runner-up there, then the most likely commands
-            auto it = std::min_element(node.deviations.begin(), node.deviations.end(),
-                                       [](const Deviation &x, const Deviation &y) {
-                                           return x.cost < y.cost;
-                                       });
-            Deviation d = *it;
-            *it = node.deviations.back();
-            node.deviations.pop_back();
-            s.likely = true;
-            s.cost = d.cost;
-            s.from = d.step + 1;
-            std::vector<Command> prefix(node.turns[d.turn].begin(),
-                                        node.turns[d.turn].begin() + d.step);
-            for (const Command &c : prefix) {
-                int next = sampleStep(tree, c);
-                if (next != TURN_SAMPLING) {
-                    return next;
-                }
-            }
-            int next = sampleStep(tree, d.command);
-            return next == TURN_SAMPLING ? TURN_WAITING : next;
-        }
-        Command first = sampleCommand(tree, node.moves, node.prior);
-        int next = sampleStep(tree, first);
-        return next == TURN_SAMPLING ? TURN_WAITING : next;
-    }
-    // PUCT over the turns drawn, by their weights as priors
-    double scale = config.exploration * std::sqrt(std::max(1, node.parentVisits));
-    double sum = node.utility;
-    for (double t : node.turnUtilityTotal) {
-        sum += t;
-    }
-    double estimate = config.backup == SearchConfig::Backup::MEAN
-                          ? sum / (1 + node.parentVisits)
-                          : node.backedUtility;
-    double weights = std::accumulate(node.turnWeight.begin(), node.turnWeight.end(), 0.0);
-    int best = 0;
-    double bestScore = -1e9;
-    for (std::size_t e = 0; e < node.turns.size(); e++) {
-        double q = node.turnVisits[e] ? edgeUtility(tree, node, -static_cast<int>(e) - 1)
-                                      : estimate;
-        double u = scale * node.turnWeight[e] / weights / (1 + node.turnVisits[e]);
-        if (q + u > bestScore) {
-            bestScore = q + u;
-            best = static_cast<int>(e);
-        }
-    }
-    tree.path.push_back({n, -(best + 1)});
-    return node.turnChild[best];
+bool BatchedSearch::carriesOn(const Node &node, int n) const {
+    return config.turnSearch && n != 0 && !node.turnStart && !node.terminal &&
+           !node.atHorizon && !node.moves.empty();
 }
 
-int BatchedSearch::sampleStep(Tree &tree, const Command &command) {
-    Sampling &s = *tree.sampling;
-    int player = tree.nodes[s.node].toMove;
-    s.legal.apply(s.game, command);
-    s.commands.push_back(command);
-    if (!s.game.gameOver() && s.game.currentPlayer == player &&
-        static_cast<int>(s.commands.size()) >= config.maxTurnCommands) {
+int BatchedSearch::policyMove(Tree &tree, int n) {
+    const Node &node = tree.nodes[n];
+    if (node.turnCommands >= config.maxTurnCommands) {
         // long enough
-        Command end{CommandTypes::ENDTURN};
-        s.legal.apply(s.game, end);
-        s.commands.push_back(end);
-    }
-    if (s.game.gameOver() || s.game.currentPlayer != player) {
-        return finishTurn(tree);
-    }
-    s.moves.clear();
-    for (const Command &c : s.legal.commands()) {
-        if (c.type != CommandTypes::RESIGN && c.type != CommandTypes::STAY) {
-            s.moves.push_back(c);
-        }
-    }
-    return TURN_SAMPLING;
-}
-
-int BatchedSearch::finishTurn(Tree &tree) {
-    Sampling s = std::move(*tree.sampling);
-    tree.sampling.reset();
-    const int n = s.node;
-    {
-        Node &node = tree.nodes[n];
-        for (std::size_t e = 0; e < node.turns.size(); e++) {
-            if (node.turns[e] == s.commands) {
-                // drawn before: it counts twice, and the simulation goes on
-                // below it
-                node.turnCount[e]++;
-                node.turnWeight[e] += s.likely ? std::exp(-s.cost) : 1.0;
-                tree.path.push_back({n, -(static_cast<int>(e) + 1)});
-                return node.turnChild[e];
+        for (std::size_t a = 0; a < node.moves.size(); a++) {
+            if (node.moves[a].type == CommandTypes::ENDTURN) {
+                return static_cast<int>(a);
             }
         }
     }
-    int crossed = tree.nodes[n].crossed + (s.game.currentPlayer != tree.nodes[n].toMove);
-    tree.nodes.push_back(makeNode(std::move(s.game), std::move(s.legal), crossed));
-    int child = static_cast<int>(tree.nodes.size()) - 1;
-    Node &node = tree.nodes[n];
-    if (s.likely) {
-        // its runners-up after where it left the turn it came from
-        int turn = static_cast<int>(node.turns.size());
-        for (Deviation &d : s.runnersUp) {
-            if (d.step >= s.from) {
-                node.deviations.push_back({turn, d.step, d.command, s.cost + d.cost});
-            }
-        }
+    if (config.replies == SearchConfig::Replies::SAMPLED ||
+        (config.replies == SearchConfig::Replies::LIKELY_FIRST && node.parentVisits > 0)) {
+        return sampleMove(tree, node);
     }
-    node.turnWeight.push_back(s.likely ? std::exp(-s.cost) : 1.0);
-    node.turns.push_back(std::move(s.commands));
-    node.turnCount.push_back(1);
-    node.turnVisits.push_back(0);
-    node.turnTotal.push_back(0);
-    node.turnUtilityTotal.push_back(0);
-    node.turnChild.push_back(child);
-    tree.path.push_back({n, -static_cast<int>(node.turns.size())});
-    // the new position is where this simulation ends
-    noteLeaf(tree, child);
-    const Node &c = tree.nodes[child];
-    if (!c.evaluated) {
-        tree.waiting = child;
-        return TURN_WAITING;
+    if (node.parentVisits == 0) {
+        // the most likely
+        return static_cast<int>(std::max_element(node.prior.begin(), node.prior.end()) -
+                                node.prior.begin());
     }
-    backup(tree, child, c.value, c.utility);
-    tree.simulations++;
-    return TURN_DONE;
+    auto [cost, a] = cheapestDeviation(tree, node);
+    return a >= 0 ? a : sampleMove(tree, node);
 }
 
-Command BatchedSearch::sampleCommand(Tree &tree, const std::vector<Command> &moves,
-                                     const std::vector<float> &priors) {
-    std::vector<double> weights(moves.size(), 0.0);
+int BatchedSearch::sampleMove(Tree &tree, const Node &node) const {
+    std::vector<double> weights(node.moves.size(), 0.0);
     double sum = 0;
-    for (std::size_t a = 0; a < moves.size(); a++) {
-        double p = a < priors.size() ? std::max(0.0f, priors[a]) : 0.0;
+    for (std::size_t a = 0; a < node.moves.size(); a++) {
+        double p = std::max(0.0f, node.prior[a]);
         weights[a] = config.turnTemperature == 1.0 ? p : std::pow(p, 1.0 / config.turnTemperature);
         sum += weights[a];
     }
     if (!(sum > 0)) {
-        weights.assign(moves.size(), 1.0);
+        weights.assign(node.moves.size(), 1.0);
     }
-    std::discrete_distribution<std::size_t> pick(weights.begin(), weights.end());
-    return moves[pick(tree.rng)];
+    std::discrete_distribution<int> pick(weights.begin(), weights.end());
+    return pick(tree.rng);
 }
 
-Command BatchedSearch::likelyCommand(Tree &tree, const std::vector<Command> &moves,
-                                     const std::vector<float> &priors) {
-    Sampling &s = *tree.sampling;
-    int best = -1, second = -1;
-    auto prior = [&](int a) {
-        return a < static_cast<int>(priors.size()) ? std::max(0.0f, priors[a]) : 0.0f;
-    };
-    for (int a = 0; a < static_cast<int>(moves.size()); a++) {
-        if (best < 0 || prior(a) > prior(best)) {
-            second = best;
-            best = a;
-        } else if (second < 0 || prior(a) > prior(second)) {
-            second = a;
+std::pair<double, int> BatchedSearch::cheapestDeviation(const Tree &tree,
+                                                        const Node &node) const {
+    std::pair<double, int> out{INFINITY, -1};
+    if (!node.evaluated || node.moves.empty()) {
+        return out;
+    }
+    double top = std::log(*std::max_element(node.prior.begin(), node.prior.end()));
+    for (std::size_t a = 0; a < node.moves.size(); a++) {
+        if (!(node.prior[a] > 0)) {
+            continue;
+        }
+        double cost = top - std::log(node.prior[a]);
+        if (node.visits[a] > 0) {
+            // through a command tried before, to a deviation further on in
+            // the same turn
+            const Node &c = tree.nodes[node.child[a]];
+            if (c.turnStart || c.toMove != node.toMove) {
+                continue;
+            }
+            cost += c.deviation;
+        }
+        if (cost < out.first) {
+            out = {cost, static_cast<int>(a)};
         }
     }
-    if (second >= 0 && prior(second) > 0) {
-        s.runnersUp.push_back({0, static_cast<int>(s.commands.size()), moves[second],
-                               std::log(prior(best)) - std::log(prior(second))});
-    }
-    return moves[best];
+    return out;
 }
 
-bool BatchedSearch::repliesAt(const Tree &tree, const Node &node) const {
-    return config.replies != SearchConfig::Replies::SAMPLED &&
-           node.toMove != tree.nodes[0].toMove;
-}
-
-double BatchedSearch::edgeUtility(const Tree &tree, const Node &node, int edge) const {
-    bool move = edge >= 0;
-    int e = move ? edge : -edge - 1;
-    if (config.backup == SearchConfig::Backup::MEAN && move && merging()) {
+double BatchedSearch::edgeUtility(const Tree &tree, const Node &node, int a) const {
+    const Node &child = tree.nodes[node.child[a]];
+    if (config.backup == SearchConfig::Backup::MEAN && merging()) {
         // the child's own average, from every line into it (for a child with
         // this one parent, the same as the edge's)
-        const Node &child = tree.nodes[node.child[e]];
         double mean = meanUtility(child);
         return child.toMove == node.toMove ? mean : -mean;
     }
     if (config.backup == SearchConfig::Backup::MEAN) {
-        return move ? node.utilityTotal[e] / node.visits[e]
-                    : node.turnUtilityTotal[e] / node.turnVisits[e];
+        return node.utilityTotal[a] / node.visits[a];
     }
-    const Node &child = tree.nodes[move ? node.child[e] : node.turnChild[e]];
     return child.toMove == node.toMove ? child.backedUtility : -child.backedUtility;
 }
 
@@ -644,61 +511,35 @@ void BatchedSearch::refresh(Tree &tree, int n) {
     if (!node.evaluated || node.terminal || node.atHorizon) {
         return;
     }
-    // The edges a simulation would take here now (sampled turns or
-    // commands) are weighed; visits through the others (a turn the policy
-    // completed before the node went command by command) count as plain
-    // samples, like the node's own evaluation.
-    bool turns = n != 0 && sampledTurns(node);
-    std::size_t count = turns ? node.turns.size() : node.moves.size();
-    double plainValue = node.value, plainUtility = node.utility;
-    int plain = 1;
-    auto childOf = [&](bool turn, std::size_t e) -> const Node & {
-        return tree.nodes[turn ? node.turnChild[e] : node.child[e]];
-    };
-    for (std::size_t e = 0; e < (turns ? node.moves.size() : node.turns.size()); e++) {
-        int v = turns ? node.visits[e] : node.turnVisits[e];
-        if (v > 0) {
-            const Node &c = childOf(!turns, e);
-            double sign = c.toMove == node.toMove ? 1.0 : -1.0;
-            plainValue += v * sign * c.backedValue;
-            plainUtility += v * sign * c.backedUtility;
-            plain += v;
-        }
-    }
-    // the weighed edges: prior, visits, value and utility (for toMove)
+    // the visited moves: prior, visits, value and utility (for toMove)
     std::vector<double> prior, q, value;
     std::vector<int> visits;
-    double unvisited = 0, weightSum = 0;
+    double unvisited = 0;
     int visited = 0;
-    if (turns) {
-        weightSum = std::accumulate(node.turnWeight.begin(), node.turnWeight.end(), 0.0);
-    }
-    for (std::size_t e = 0; e < count; e++) {
-        int v = turns ? node.turnVisits[e] : node.visits[e];
-        double p = turns ? (weightSum > 0 ? node.turnWeight[e] / weightSum : 0.0)
-                         : node.prior[e];
+    for (std::size_t a = 0; a < node.moves.size(); a++) {
+        int v = node.visits[a];
         if (v == 0) {
-            unvisited += p;
+            unvisited += node.prior[a];
             continue;
         }
-        const Node &c = childOf(turns, e);
+        const Node &c = tree.nodes[node.child[a]];
         double sign = c.toMove == node.toMove ? 1.0 : -1.0;
-        prior.push_back(p);
+        prior.push_back(node.prior[a]);
         q.push_back(sign * c.backedUtility);
         value.push_back(sign * c.backedValue);
         visits.push_back(v);
         visited += v;
     }
     if (visited == 0) {
-        node.backedValue = static_cast<float>(plainValue / plain);
-        node.backedUtility = static_cast<float>(plainUtility / plain);
+        node.backedValue = node.value;
+        node.backedUtility = node.utility;
         return;
     }
     std::vector<double> weight;
     bool weighed = config.backup == SearchConfig::Backup::PBAR ||
                    node.toMove != tree.nodes[0].toMove;
     if (weighed) {
-        // the edges not tried yet as one, at what an untried move counts as
+        // the moves not tried yet as one, at what an untried move counts as
         // (first-play urgency, as in descend)
         double explored = 1 - unvisited;
         double untried = config.firstPlayUrgency
@@ -707,7 +548,7 @@ void BatchedSearch::refresh(Tree &tree, int n) {
         prior.push_back(unvisited);
         q.push_back(untried);
         double lambda = config.exploration * std::sqrt(static_cast<double>(visited)) /
-                        (static_cast<double>(count) + visited);
+                        (static_cast<double>(node.moves.size()) + visited);
         weight = regularizedPolicy(prior, q, lambda);
         weight.pop_back();
         prior.pop_back();
@@ -715,8 +556,8 @@ void BatchedSearch::refresh(Tree &tree, int n) {
     } else {
         weight.assign(visits.begin(), visits.end());
     }
-    // the weights over the visited edges, then blended with the plain
-    // samples as visits would be
+    // the weights over the visited moves, then blended with the node's own
+    // evaluation as visits would be
     double total = std::accumulate(weight.begin(), weight.end(), 0.0);
     double meanValue = 0, meanUtility = 0;
     for (std::size_t i = 0; i < weight.size(); i++) {
@@ -724,9 +565,9 @@ void BatchedSearch::refresh(Tree &tree, int n) {
         meanValue += w * value[i];
         meanUtility += w * q[i];
     }
-    node.backedValue = static_cast<float>((plainValue + visited * meanValue) / (plain + visited));
+    node.backedValue = static_cast<float>((node.value + visited * meanValue) / (1 + visited));
     node.backedUtility =
-        static_cast<float>((plainUtility + visited * meanUtility) / (plain + visited));
+        static_cast<float>((node.utility + visited * meanUtility) / (1 + visited));
 }
 
 float BatchedSearch::utilityOf(float value, float scoreLead, float turnsLeft) const {
@@ -755,23 +596,22 @@ void BatchedSearch::backup(Tree &tree, int leaf, float value, float utility) {
         Node &node = tree.nodes[n];
         // both are for the leaf's player to move; flip them for the other
         bool same = node.toMove == mover;
-        if (a >= 0) {
-            node.visits[a]++;
-            node.total[a] += same ? value : -value;
-            node.utilityTotal[a] += same ? utility : -utility;
-        } else {
-            // a sampled turn (turn search)
-            int e = -a - 1;
-            node.turnVisits[e]++;
-            node.turnTotal[e] += same ? value : -value;
-            node.turnUtilityTotal[e] += same ? utility : -utility;
-        }
+        node.visits[a]++;
+        node.total[a] += same ? value : -value;
+        node.utilityTotal[a] += same ? utility : -utility;
         node.parentVisits++;
     }
     if (config.backup != SearchConfig::Backup::MEAN) {
         // from the leaf up, each node's value from its children's
         for (auto it = tree.path.rbegin(); it != tree.path.rend(); ++it) {
             refresh(tree, it->first);
+        }
+    }
+    if (config.turnSearch && config.replies == SearchConfig::Replies::DISCREPANCY) {
+        // from the leaf up, each node's cheapest deviation from its children's
+        for (auto it = tree.path.rbegin(); it != tree.path.rend(); ++it) {
+            Node &node = tree.nodes[it->first];
+            node.deviation = cheapestDeviation(tree, node).first;
         }
     }
     tree.path.clear();
@@ -802,6 +642,13 @@ void BatchedSearch::expand(Tree &tree, int n, const Evaluation &evaluation) {
             addRootNoise(tree);
         }
     }
+    if (carriesOn(node, n)) {
+        // within a turn: the simulation goes on from here, and its own
+        // evaluation counts only for itself (in its value, as any node's)
+        tree.resume = n;
+        return;
+    }
+    noteLeaf(tree, n);
     backup(tree, n, node.value, node.utility);
     tree.simulations++;
 }
@@ -988,12 +835,10 @@ bool BatchedSearch::reuse(const Command &played, const SearchConfig &next) {
         index[roots[t]] = 0;
         for (std::size_t k = 0; k < order.size(); k++) {
             const Node &node = tree.nodes[order[k]];
-            for (const std::vector<int> *children : {&node.child, &node.turnChild}) {
-                for (int c : *children) {
-                    if (c >= 0 && index[c] < 0) {
-                        index[c] = static_cast<int>(order.size());
-                        order.push_back(c);
-                    }
+            for (int c : node.child) {
+                if (c >= 0 && index[c] < 0) {
+                    index[c] = static_cast<int>(order.size());
+                    order.push_back(c);
                 }
             }
         }
@@ -1004,9 +849,6 @@ bool BatchedSearch::reuse(const Command &played, const SearchConfig &next) {
             Node node = std::move(tree.nodes[n]);
             for (int &c : node.child) {
                 c = c >= 0 ? index[c] : -1;
-            }
-            for (int &c : node.turnChild) {
-                c = index[c];
             }
             kept.push_back(std::move(node));
         }
@@ -1025,7 +867,6 @@ bool BatchedSearch::reuse(const Command &played, const SearchConfig &next) {
         tree.simulations = tree.nodes[0].parentVisits + 1;
         tree.evaluations = static_cast<int>(tree.simulations * each);
         tree.resume = -1;
-        tree.sampling.reset();
         tree.path.clear();
         tree.waiting = -1;
         tree.remaining.clear();
@@ -1040,19 +881,50 @@ bool BatchedSearch::reuse(const Command &played, const SearchConfig &next) {
     return true;
 }
 
-std::vector<std::vector<Command>> BatchedSearch::replies(int t, const Command &move) const {
+std::vector<std::vector<Command>> BatchedSearch::turns(int t, const Command &move) const {
     const Tree &tree = trees.at(t);
     const Node &root = tree.nodes[0];
     auto it = std::find(root.moves.begin(), root.moves.end(), move);
     if (it == root.moves.end() || root.child[it - root.moves.begin()] < 0) {
         return {};
     }
-    return tree.nodes[root.child[it - root.moves.begin()]].turns;
+    int start = root.child[it - root.moves.begin()];
+    int player = tree.nodes[start].toMove;
+    // each line through visited moves to where the turn ends, by the node it
+    // ends at: nodes are made in order, so the order first played out
+    std::vector<std::pair<int, std::vector<Command>>> found;
+    std::vector<Command> line;
+    auto walk = [&](auto &self, int n) -> void {
+        const Node &node = tree.nodes[n];
+        for (std::size_t a = 0; a < node.moves.size(); a++) {
+            if (!node.visits[a]) {
+                continue;
+            }
+            int c = node.child[a];
+            const Node &next = tree.nodes[c];
+            line.push_back(node.moves[a]);
+            if (next.turnStart || next.terminal || next.toMove != player ||
+                static_cast<int>(line.size()) > config.maxTurnCommands) {
+                found.push_back({c, line});
+            } else {
+                self(self, c);
+            }
+            line.pop_back();
+        }
+    };
+    walk(walk, start);
+    std::stable_sort(found.begin(), found.end(),
+                     [](const auto &x, const auto &y) { return x.first < y.first; });
+    std::vector<std::vector<Command>> out;
+    for (auto &[end, commands] : found) {
+        out.push_back(std::move(commands));
+    }
+    return out;
 }
 
 bool BatchedSearch::done() const {
     return std::all_of(trees.begin(), trees.end(), [&](const Tree &t) {
-        return t.waiting < 0 && !t.sampling && !budgetLeft(t);
+        return t.waiting < 0 && t.resume < 0 && !budgetLeft(t);
     });
 }
 
@@ -1061,20 +933,12 @@ const std::vector<EvalRequest> &BatchedSearch::pending() {
     requestTree.clear();
     for (std::size_t i = 0; i < trees.size(); i++) {
         Tree &tree = trees[i];
-        if (!tree.sampling && tree.waiting < 0 && !descend(tree)) {
+        if (tree.waiting < 0 && !descend(tree)) {
             continue;
         }
-        if (tree.sampling) {
-            // the next command of a turn being sampled
-            const Sampling &s = *tree.sampling;
-            requests.push_back({&s.game, s.game.currentPlayer, &s.moves,
-                                config.fullInformation});
-        } else {
-            const Node &node = tree.nodes[tree.waiting];
-            requests.push_back({&node.game, node.toMove,
-                                node.atHorizon ? nullptr : &node.moves,
-                                config.fullInformation});
-        }
+        const Node &node = tree.nodes[tree.waiting];
+        requests.push_back({&node.game, node.toMove, node.atHorizon ? nullptr : &node.moves,
+                            config.fullInformation});
         requestTree.push_back(static_cast<int>(i));
     }
     return requests;
@@ -1085,17 +949,6 @@ void BatchedSearch::submit(const std::vector<Evaluation> &results) {
         Tree &tree = trees[requestTree[i]];
         tree.evaluations++;
         depthStats.evaluations++;
-        if (tree.sampling) {
-            Command next =
-                tree.sampling->likely
-                    ? likelyCommand(tree, tree.sampling->moves, results[i].priors)
-                    : sampleCommand(tree, tree.sampling->moves, results[i].priors);
-            int r = sampleStep(tree, next);
-            if (r >= 0) {
-                tree.resume = r;
-            }
-            continue;
-        }
         int n = std::exchange(tree.waiting, -1);
         expand(tree, n, results[i]);
     }

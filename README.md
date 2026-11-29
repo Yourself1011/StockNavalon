@@ -142,11 +142,12 @@ uv pip install --python .venv/bin/python --no-build-isolation -e ".[train]"
 .venv/bin/python -m stocknavalon.crazy runs/NAME     # against the real game's Crazy bot, through the oracle (docs/oracle.md)
 .venv/bin/python -m stocknavalon.diagnose runs/NAME  # the economy checks: villages, ruins, ports, bridges, idle units
 .venv/bin/python -m stocknavalon.losses MATCH.txt     # how each side lost the games of a match saved with versus --save
+.venv/bin/python -m stocknavalon.valuesource runs/NAME # raw value against search values: which predicts held-out results best
 .venv/bin/python -m stocknavalon.offline --dir runs/NAME --sizes 64x6 128x10  # network sizes trained offline on the run's games, compared
 .venv/bin/python -m stocknavalon.run --dir runs/NAME
 ```
 
-A run bootstraps from score-evaluator games (or the network's own, with `--init`), then runs self-play, training and evaluation at once, with training held to `--reuse` samples per new position. Every `--gate-steps` the training network's average plays the best network and replaces it if it wins (`--no-promote` keeps the starting best throughout; `--stop-after-gates N` stops after N gates); every `--eval-steps` the best network plays the random bot and the score-evaluator search (and, with `--crazy-games`, the real game's Crazy bot). It saves its games, checkpoints and log in the run directory; Ctrl-C stops it cleanly, and running it again resumes. It uses Apple Silicon's GPU (MPS) when one is available. The flags and their defaults are in `run.py`; how it works is `docs/stockNavalon.md` section 6.
+A run bootstraps from score-evaluator games (or the network's own, with `--init`), then runs self-play, training and evaluation at once, with training held to `--reuse` samples per new position. Every `--gate-steps` the training network's average plays the best network and replaces it if it wins (self-play plays the best network, or with `--self-play latest` the training network, refreshed every `--self-play-refresh` steps, the gates then only keeping `best.pt`; `--no-promote` keeps the starting best throughout; `--stop-after-gates N` stops after N gates); every `--eval-steps` the best network plays the random bot and the score-evaluator search (and, with `--crazy-games`, the real game's Crazy bot). It saves its games, checkpoints and log in the run directory; Ctrl-C stops it cleanly, and running it again resumes. It uses Apple Silicon's GPU (MPS) when one is available. The flags and their defaults are in `run.py`; how it works is `docs/stockNavalon.md` section 6.
 
 ## Editor setup
 

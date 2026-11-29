@@ -14,11 +14,11 @@ training.
     python -m stocknavalon.searches runs/ninth --plan bridge none --map-types continents
 
 Turn search (notes/design.md section 9): "off" is command search, a number
-is turn search with that many commandVisits (0: command by command until End
-Turn, large: the policy completes nearly every turn), to --turn-horizon turns.
+is turn search with that many commandVisits (0: PUCT at every node, large:
+the policy picks nearly every command), to --turn-horizon turns.
 --evaluations sets both sides' budget in network evaluations a decision, so
-the comparison is at equal cost. --replies (how the opponent's replies are
-drawn) and --backup (how values are backed up) as in the other tools'
+the comparison is at equal cost. --replies (how the policy picks commands, for
+either side) and --backup (how values are backed up) as in the other tools'
 search flags (stocknavalon/settings.py). The per-side flags take one value
 for both sides or one each, and combine: the sides differ in each that has
 two values. --plan forces a side's opening (plans.h; notes/design.md,
@@ -153,7 +153,7 @@ def main():
                         help="turn search: off, or its commandVisits; one for both "
                              "sides or one each")
     parser.add_argument("--replies", nargs="+", choices=list(REPLIES),
-                        help="turn search: how the opponent's replies are drawn; one for "
+                        help="turn search: how the policy picks commands; one for "
                              "both sides or one each")
     parser.add_argument("--backup", nargs="+", choices=list(BACKUPS),
                         help="how values are backed up; one for both sides or one each")
@@ -290,17 +290,21 @@ def main():
         label = ("each its own simulations" if args.side_simulations
                  else f"{simulations} evaluations a decision" if args.evaluations
                  else f"{simulations} simulations")
+        paired = result["paired_margin"]
+        by_pairs = f", by pairs ± {100 * paired:.0f}" if paired == paired else ""
         print(f"{label}: {names[0]} won {won}, {names[1]} won {lost} of "
-              f"{decided} decided ({100 * share:.0f}% ± {100 * margin:.0f}), "
+              f"{decided} decided ({100 * share:.0f}% ± {100 * margin:.0f}{by_pairs}), "
               f"{result['games']} games, {result['seconds'] / 60:.1f} min", flush=True)
         decisions = searched_decisions(records)
         untaken = villages_left(records)
         attacks = aggression(records)
         converted = conversions(records)
         for side, (name, d) in enumerate(zip(names, result["depth"])):
+            hits = (f"{100 * d['transposition_hits']:.0f}% of new positions already in the "
+                    f"tree; " if d.get("merged") else "")
             print(f"  {name}: mean depth {d['mean_depth']:.2f} moves, "
                   f"{100 * d['reached_opponent']:.0f}% of simulations reached the "
-                  f"opponent's turn, {d['mean_turns']:.2f} turns ahead on average; "
+                  f"opponent's turn, {d['mean_turns']:.2f} turns ahead on average; {hits}"
                   f"{d['evaluations'] / max(1, decisions[side]):.0f} evaluations a decision; "
                   f"a village or ruin in reach left in {100 * untaken[side]:.0f}% of turns; "
                   f"{attacks[side][0]:.1f} bridges and {attacks[side][1]:.1f} ports a game, "

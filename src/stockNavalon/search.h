@@ -7,6 +7,7 @@
 
 #include "command.h"
 #include <array>
+#include <cmath>
 #include "determinize.h"
 #include "encoding.h"
 #include "game.h"
@@ -83,41 +84,39 @@ struct SearchConfig {
     // winning. KataGo's score utility; Leela Chess Zero's moves-left head.
     double scoreUtility = 0, winSooner = 0;
 
-    // Turn search (notes/design.md section 9), experimental: past the end of
-    // the player's own turn, whole turns are the moves, each sampled from the
-    // policy a command at a time; and within the own turn, a node below the
-    // root only gets command-by-command children once `commandVisits`
-    // simulations have gone through it: until then each simulation reaching
-    // it has the policy complete the turn. So every line ends at a turn
-    // boundary (or the game's end), and the horizon is in whole turns: 3
-    // sees the opponent's reply, the player's next turn, and the opponent's
-    // position after it. commandVisits 0: command by command until End Turn.
+    // Turn search (notes/design.md section 9), experimental: a simulation
+    // ends only at the start of a turn (or the game's end, or the horizon),
+    // never within one, so every line is scored at a turn boundary and the
+    // horizon is in whole turns: 3 sees the opponent's reply, the player's
+    // next turn, and the opponent's position after it. A node below the root,
+    // whichever side is to move, has the policy pick its command (`replies`)
+    // until `commandVisits` simulations have gone through it, and PUCT after.
+    // Every position on the way is a node with its own evaluation, so a node
+    // going over to PUCT keeps the visits the policy's lines gave its moves,
+    // and lines sharing their first commands share those nodes.
+    // commandVisits 0: PUCT everywhere.
     bool turnSearch = false;
     int commandVisits = 8;
-    // a node keeps sampling new turns while it has drawn fewer than
-    // turnWidening x (visits + 1)^turnWideningPower (progressive widening);
-    // a turn drawn again counts twice in its prior
-    double turnWidening = 1.0, turnWideningPower = 0.5;
-    // the temperature of the policy a turn's commands are sampled from
+    // the temperature of the policy commands are drawn from
     double turnTemperature = 1.0;
-    // a sampled turn is ended after this many commands
+    // a node this many commands into its turn has the policy pick End Turn
     int maxTurnCommands = 60;
     // The budget (`simulations`) in network evaluations instead of
     // simulations, for comparing searches at equal cost: a sampled turn
     // costs an evaluation per command
     bool countEvaluations = false;
 
-    // Turn search: how the opponent's replies are drawn, the whole turns at
-    // nodes where the root player's opponent is to move (notes/design.md
-    // section 9). SAMPLED: from the policy at the turn temperature, each
-    // turn's prior how often it was drawn. LIKELY_FIRST: the policy's most
-    // likely turn first (its top command at each step), then sampled.
-    // DISCREPANCY: the most likely turn first, then turns that leave an
-    // earlier one at a single step for that step's runner-up and take the
-    // most likely commands after it (limited discrepancy search), the ones
-    // giving up the least probability first, so competing obvious replies
-    // are each tried and none twice; each turn's prior its probability
-    // against the most likely one; sampled once none are left.
+    // Turn search: how the policy picks the command at a node below
+    // commandVisits, for either side (notes/design.md section 9). SAMPLED:
+    // drawn from the policy at the turn temperature. LIKELY_FIRST: a node's
+    // first simulation takes its most likely command, later ones draw, so a
+    // node's first line is the most likely rest of the turn. DISCREPANCY: the
+    // first takes the most likely; later ones the cheapest command not tried
+    // yet within the turn below the node, a command's cost the probability it
+    // gives up against its node's most likely (-log), summed with those of
+    // the tried commands leading to it (limited discrepancy search), so
+    // competing obvious turns are each tried and none twice; drawn once none
+    // are left.
     enum class Replies { SAMPLED, LIKELY_FIRST, DISCREPANCY };
     Replies replies = Replies::SAMPLED;
     // How a node's value comes from its children. MEAN: the average of the
@@ -134,8 +133,9 @@ struct SearchConfig {
     // One node per position in a tree, whichever order of commands reached
     // it (Game::positionHash; notes/design.md section 11): a simulation
     // reaching a position already searched carries on below it, and a move's
-    // value is its child's own average, from every line into it. Command
-    // search only (not with turnSearch).
+    // value is its child's own average, from every line into it. With turn
+    // search, sampled turns ending in the same position are one turn, and a
+    // turn ending in a position the tree has elsewhere shares its node.
     bool transpositions = false;
 };
 
@@ -267,25 +267,30 @@ class BatchedSearch {
     // checks the new roots against the real game (rootGame).
     bool reuse(const Command &played, const SearchConfig &next);
     int treeCount() const { return static_cast<int>(trees.size()); }
-    // Turn search: the whole turns drawn at the root move's child, in the
-    // order drawn (after End Turn, the opponent's replies); empty if the
-    // child has none
-    std::vector<std::vector<Command>> replies(int tree, const Command &move) const;
+    // Turn search: the turns below the root move's child, each its commands
+    // to the end of that turn (after End Turn, the opponent's replies), in
+    // the order first played out; empty if the child has none
+    std::vector<std::vector<Command>> turns(int tree, const Command &move) const;
 
     // How deep the simulations went, since the last call: how many ended
     // (at a position to evaluate, a finished game or the horizon), their
-    // total depth in moves below the root (a sampled turn is one), how many
+    // total depth in commands below the root, how many
     // reached the opponent's turn, their turn changes in total, and the
     // network evaluations asked for
     struct DepthStats {
         std::int64_t simulations = 0, depth = 0, reachedOpponent = 0, turns = 0,
                      evaluations = 0;
+        // with transpositions: positions reached that the tree already had
+        // (merged into their node) and new ones (a node made)
+        std::int64_t merged = 0, made = 0;
         DepthStats &operator+=(const DepthStats &o) {
             simulations += o.simulations;
             depth += o.depth;
             reachedOpponent += o.reachedOpponent;
             turns += o.turns;
             evaluations += o.evaluations;
+            merged += o.merged;
+            made += o.made;
             return *this;
         }
     };
@@ -302,14 +307,6 @@ class BatchedSearch {
     const Game &rootGame(int tree) const { return trees.at(tree).nodes[0].game; }
 
   private:
-    // Turn search, the opponent's replies (SearchConfig::DISCREPANCY): an
-    // earlier turn followed to `step`, where `command` is taken instead, and
-    // the probability given up against the most likely turn (-log)
-    struct Deviation {
-        int turn, step;
-        Command command;
-        double cost;
-    };
     struct Node {
         Game game;
         LegalMoves legal;
@@ -318,6 +315,10 @@ class BatchedSearch {
         int crossed;
         // its position's hash (Game::positionHash), with transpositions
         std::uint64_t hash = 0;
+        // turn search: whether it starts toMove's turn (made by a turn
+        // change), and how many commands into the turn it is
+        bool turnStart = false;
+        int turnCommands = 0;
         // a finished game, or a line at the horizon: scored, not searched
         bool terminal = false, atHorizon = false;
         // scored yet, and the value for toMove, and the utility moves are
@@ -331,38 +332,13 @@ class BatchedSearch {
         std::vector<int> visits;
         std::vector<double> total, utilityTotal;
         std::vector<int> child;
-        // turn search: whole turns from here to the end of toMove's turn,
-        // each its commands, how often it was sampled (its prior), and its
-        // visits, totals and child as for moves
-        std::vector<std::vector<Command>> turns;
-        std::vector<int> turnCount, turnVisits, turnChild;
-        std::vector<double> turnTotal, turnUtilityTotal;
         int parentVisits = 0;
-        // each turn's weight in the turns' prior (SearchConfig::replies), and
-        // the deviations from them not taken yet
-        std::vector<double> turnWeight;
-        std::vector<Deviation> deviations;
+        // turn search, SearchConfig::DISCREPANCY: the cost of the cheapest
+        // command not tried yet within the turn below it (infinite if none)
+        double deviation = INFINITY;
         // with a backup other than MEAN, the value and utility backed up to
         // it, for toMove
         float backedValue = 0, backedUtility = 0;
-    };
-    // turn search: a turn being sampled, a command per evaluation, from
-    // `node`, on its own copy of the game
-    struct Sampling {
-        int node;
-        Game game;
-        LegalMoves legal;
-        std::vector<Command> commands;
-        // the legal commands of `game` to sample from (no Resign or Stay)
-        std::vector<Command> moves;
-        // the most likely commands instead of sampled ones
-        // (SearchConfig::replies): the probability given up so far against
-        // the most likely turn (-log), the first step whose runner-up may be
-        // deviated to, and each step's runner-up, with what it gives up
-        bool likely = false;
-        double cost = 0;
-        int from = 0;
-        std::vector<Deviation> runnersUp;
     };
     struct Tree {
         int game;
@@ -370,11 +346,8 @@ class BatchedSearch {
         int simulations = 0;
         // network evaluations asked for (SearchConfig::countEvaluations)
         int evaluations = 0;
-        // turn search: the turn being sampled, if the waiting evaluation is
-        // for one of its commands
-        std::optional<Sampling> sampling;
-        // turn search: where the simulation in progress carries on, after a
-        // sampled turn turned out to be one drawn before (-1: a new one)
+        // turn search: the node the simulation in progress carries on from,
+        // evaluated within a turn (-1: none)
         int resume = -1;
         // the path of the simulation in progress: node, move taken
         std::vector<std::pair<int, int>> path;
@@ -412,7 +385,7 @@ class BatchedSearch {
     std::vector<int> requestTree;
 
     Node makeNode(Game game, LegalMoves legal, int crossed) const;
-    bool merging() const { return config.transpositions && !config.turnSearch; }
+    bool merging() const { return config.transpositions; }
     // with transpositions: a node's own average utility for its player to
     // move, its evaluation and everything backed up through it
     double meanUtility(const Node &node) const;
@@ -436,30 +409,24 @@ class BatchedSearch {
     int simulationsLeft(const Tree &tree) const;
     // the end of a simulation, for the depth stats
     void noteLeaf(const Tree &tree, int node);
-    // turn search: whether a node's moves are whole turns
-    bool sampledTurns(const Node &node) const;
-    // Turn search: the turn a simulation at node n takes, already on its
-    // path. The node the simulation carries on at (>= 0), or it's waiting
-    // for an evaluation (TURN_WAITING), or it's over (TURN_DONE)
-    static constexpr int TURN_WAITING = -1, TURN_DONE = -2, TURN_SAMPLING = -3;
-    int turnMove(Tree &tree, int n);
-    // one more command of the turn being sampled: TURN_SAMPLING while the
-    // turn goes on, then as turnMove
-    int sampleStep(Tree &tree, const Command &command);
-    int finishTurn(Tree &tree);
-    // a command from priors over moves, at the turn temperature
-    Command sampleCommand(Tree &tree, const std::vector<Command> &moves,
-                          const std::vector<float> &priors);
-    // the turn being sampled's most likely next command, its runner-up kept
-    Command likelyCommand(Tree &tree, const std::vector<Command> &moves,
-                          const std::vector<float> &priors);
-    // whether a node's turns are the opponent's replies drawn by
-    // SearchConfig::replies
-    bool repliesAt(const Tree &tree, const Node &node) const;
-    // a move's (a >= 0) or turn's (-(e + 1)) utility for the node's player:
-    // the mean of the simulations through it, or with a backup other than
-    // MEAN, its child's backed-up utility. The edge has been visited.
-    double edgeUtility(const Tree &tree, const Node &node, int edge) const;
+    // turn search: whether the policy picks node n's command (below the
+    // root, fewer than commandVisits simulations through it), and which one
+    // (SearchConfig::replies)
+    bool policyPicks(const Node &node, int n) const;
+    int policyMove(Tree &tree, int n);
+    // turn search: whether a simulation carries on past node n once it's
+    // evaluated (it's within a turn)
+    bool carriesOn(const Node &node, int n) const;
+    // a move drawn from the node's priors at the turn temperature
+    int sampleMove(Tree &tree, const Node &node) const;
+    // SearchConfig::DISCREPANCY: the cost of the cheapest command not tried
+    // yet within the turn below the node, and the move it's through (-1 if
+    // there's none: infinite cost)
+    std::pair<double, int> cheapestDeviation(const Tree &tree, const Node &node) const;
+    // a move's utility for the node's player: the mean of the simulations
+    // through it, or with a backup other than MEAN, its child's backed-up
+    // utility. The move has been visited.
+    double edgeUtility(const Tree &tree, const Node &node, int a) const;
     // the root's utility totals per move, as edgeUtility x visits
     std::vector<double> rootUtilityTotals(const Tree &tree) const;
     // with a backup other than MEAN, a node's backed-up value from its

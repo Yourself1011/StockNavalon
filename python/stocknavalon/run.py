@@ -514,6 +514,14 @@ def parser() -> argparse.ArgumentParser:
                         "of training, for the held-out loss")
     p.add_argument("--minutes", type=float, default=float("inf"),
                    help="stop after this long")
+    p.add_argument("--self-play", choices=["best", "latest"], default="best",
+                   help="the network self-play plays: the best (gates promote it), or "
+                        "the training network's average, refreshed every "
+                        "--self-play-refresh steps whatever the gates say, as AlphaZero "
+                        "and KataGo play their latest network; gates then keep the "
+                        "best network only as a record and a test")
+    p.add_argument("--self-play-refresh", type=int, default=1000,
+                   help="with --self-play latest, training steps between refreshes")
     p.add_argument("--promote", action=argparse.BooleanOptionalAction, default=True,
                    help="a gate the candidate passes replaces the best network; "
                         "--no-promote keeps the starting best throughout (every gate "
@@ -744,15 +752,34 @@ def main():
     if reanalysing:
         revalue(new_only=False)
     last_full = last_new = trainer.steps
+
+    def refresh_self_play():
+        """The training network's average, saved for self-play (--self-play
+        latest), which the worker loads instead of best.pt."""
+        with gpu_lock:
+            weights = {k: v.detach().to("cpu", copy=True)
+                       for k, v in trainer.ema.state_dict().items()}
+        path = os.path.join(args.dir, worker.SELF_PLAY_FILE)
+        torch.save({"model": weights, "steps": trainer.steps}, path + ".tmp")
+        os.replace(path + ".tmp", path)
+        log(args.dir, {"event": "self-play network", "steps": trainer.steps})
+
+    if args.self_play == "latest":
+        refresh_self_play()
     player = SelfPlayThread(args, buffer, records_path, gpu_lock, seed=iteration * 7919 + 13,
                             holdout=holdout, holdout_path=holdout_path, recent=recent,
                             best_steps=best["steps"])
     del recent
     player.start()
     player.fog_share = fog_share()
+    latest = args.self_play == "latest"
     evaluator = EvaluationThread(args, encoding, device, gpu_lock, best, best_path,
-                                 on_new_best=player.publish, fog_share=fog_share,
-                                 on_gate=fog.gate, on_games=player.add_games)
+                                 # with self-play on the latest network, a
+                                 # new best changes only what's reported
+                                 on_new_best=player.note_best if latest else player.publish,
+                                 fog_share=fog_share, on_gate=fog.gate,
+                                 on_games=player.add_games)
+    last_refresh = trainer.steps
     evaluator.start()
     # Anchor matches by training progress: every eval-steps since the last,
     # so a restart keeps the schedule; a run without any plays them at once,
@@ -864,6 +891,10 @@ def main():
             elif reanalysing and trainer.steps - last_new >= REANALYSE_NEW_STEPS:
                 revalue(new_only=True)
                 last_new = trainer.steps
+            if latest and trainer.steps - last_refresh >= args.self_play_refresh:
+                refresh_self_play()
+                player.reload()
+                last_refresh = trainer.steps
             if args.gate_steps > 0 and trainer.steps // args.gate_steps > last_gate_block:
                 evaluator.submit_gate(trainer.ema, trainer.steps)
                 last_gate_block = trainer.steps // args.gate_steps
@@ -1019,8 +1050,17 @@ class SelfPlayThread(threading.Thread):
     def publish(self, weights: dict, steps: int):
         """A new best network (already saved to best.pt): the worker reloads it
         between batches of games."""
+        self.note_best(weights, steps)
+        self.reload()
+
+    def note_best(self, weights: dict, steps: int):
+        """A new best network, for the status line only (with --self-play
+        latest, self-play doesn't play it)."""
         with self._lock:
             self.best_steps = steps
+
+    def reload(self):
+        """The worker reloads its network file between batches of games."""
         self._inbox.put(("best",))
 
     def add_games(self, games: list[pe.GameRecord]):

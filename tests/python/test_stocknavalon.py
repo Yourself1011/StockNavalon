@@ -660,20 +660,22 @@ def test_self_play_runs_in_a_worker_and_its_games_reach_the_buffer(tmp_path, pro
     assert 0 <= player.decided_recent() <= 1
 
 
-def test_a_self_play_worker_that_fails_stops_the_run_with_its_reason(tmp_path):
+@pytest.mark.parametrize("follows", ["best", "latest"])
+def test_a_self_play_worker_that_fails_stops_the_run_with_its_reason(tmp_path, follows):
     import threading
     import time
     from stocknavalon.run import SelfPlayThread, parser
-    # no best.pt: the worker can't load the network it should play
+    # no network file: the worker can't load the network it should play
+    # (best.pt, or following the training network selfplay.pt)
     args = parser().parse_args(["--dir", str(tmp_path), "--device", "cpu",
-                                "--no-self-play-process"])
+                                "--no-self-play-process", "--self-play", follows])
     player = SelfPlayThread(args, pe.ReplayBuffer(1000), str(tmp_path / "records.txt"),
                             threading.Lock(), seed=1, holdout=pe.ReplayBuffer(1000),
                             holdout_path=str(tmp_path / "holdout.txt"), recent=[], best_steps=0)
     player.start()
     player.join(timeout=60)
     assert isinstance(player.error, RuntimeError)
-    assert "best.pt" in str(player.error)
+    assert ("best.pt" if follows == "best" else "selfplay.pt") in str(player.error)
 
 
 def test_crazy_games_positions_are_evaluated_together_and_each_gets_its_own():
@@ -716,3 +718,47 @@ def test_crazy_games_positions_are_evaluated_together_and_each_gets_its_own():
             assert (a is None) == (b is None)
             if a is not None:
                 assert np.allclose(a, b, atol=1e-5)
+
+
+def test_paired_margin_counts_each_map_pair_once():
+    """Pairs that always split one each say little against each other when
+    taken as independent games, and nothing varies between them, so their
+    interval by pairs is 0; pairs won or lost together spread it more."""
+    import math
+    from types import SimpleNamespace
+    from stocknavalon.evaluate import paired_margin
+
+    def pair(seed, a_wins_first, a_wins_second):
+        # side 0 in seat 0 in the first, seat 1 in the second
+        return [SimpleNamespace(seat_zero_side=0, winner=0 if a_wins_first else 1, game_seed=seed,
+                                map_type=0, tribes=[0, 1]),
+                SimpleNamespace(seat_zero_side=1, winner=1 if a_wins_second else 0, game_seed=seed,
+                                map_type=0, tribes=[0, 1])]
+
+    split = [g for s in range(50) for g in pair(s, True, False)]
+    assert paired_margin(split) == 0
+    together = [g for s in range(50) for g in pair(s, s % 2 == 0, s % 2 == 0)]
+    independent = 1.96 * math.sqrt(0.25 / 100)
+    assert paired_margin(together) > independent
+
+
+def test_paired_margin_counts_each_map_pair_once():
+    """Pairs that always split one each say little against each other when
+    taken as independent games, and nothing varies between them, so their
+    interval by pairs is 0; pairs won or lost together spread it more."""
+    import math
+    from types import SimpleNamespace
+    from stocknavalon.evaluate import paired_margin
+
+    def pair(seed, a_wins_first, a_wins_second):
+        # side 0 in seat 0 in the first, seat 1 in the second
+        return [SimpleNamespace(seat_zero_side=0, winner=0 if a_wins_first else 1, game_seed=seed,
+                                map_type=0, tribes=[0, 1]),
+                SimpleNamespace(seat_zero_side=1, winner=1 if a_wins_second else 0, game_seed=seed,
+                                map_type=0, tribes=[0, 1])]
+
+    split = [g for s in range(50) for g in pair(s, True, False)]
+    assert paired_margin(split) == 0
+    together = [g for s in range(50) for g in pair(s, s % 2 == 0, s % 2 == 0)]
+    independent = 1.96 * math.sqrt(0.25 / 100)
+    assert paired_margin(together) > independent

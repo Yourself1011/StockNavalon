@@ -975,7 +975,7 @@ def make_view(game: Game, player: int, everything: bool = False) -> PlayerView:
 
 class Replies(enum.Enum):
     """
-    Turn search: how the opponent's replies are drawn (search.h, SearchConfig::replies).
+    Turn search: how the policy picks a command (search.h, SearchConfig::replies).
     """
 
     SAMPLED = 0
@@ -1130,18 +1130,6 @@ class SearchConfig:
     def command_visits(self, arg: int, /) -> None: ...
 
     @property
-    def turn_widening(self) -> float: ...
-
-    @turn_widening.setter
-    def turn_widening(self, arg: float, /) -> None: ...
-
-    @property
-    def turn_widening_power(self) -> float: ...
-
-    @turn_widening_power.setter
-    def turn_widening_power(self, arg: float, /) -> None: ...
-
-    @property
     def turn_temperature(self) -> float: ...
 
     @turn_temperature.setter
@@ -1161,14 +1149,14 @@ class SearchConfig:
 
     @property
     def replies(self) -> Replies:
-        """turn search: how the opponent's replies are drawn (Replies)"""
+        """turn search: how the policy picks a command, for either side (Replies)"""
 
     @replies.setter
     def replies(self, arg: Replies, /) -> None: ...
 
     @property
     def transpositions(self) -> bool:
-        """one node per position, whichever order reached it (command search)"""
+        """one node per position, whichever order of commands reached it"""
 
     @transpositions.setter
     def transpositions(self, arg: bool, /) -> None: ...
@@ -1598,7 +1586,7 @@ class SelfPlaySession:
 
     def depth_stats(self) -> list:
         """
-        Per side: simulations so far, their mean depth in moves below the root (a sampled turn is one), the share that reached the opponent's turn, their mean turn changes (turn search reaches further), and the network evaluations asked for.
+        Per side: simulations so far, their mean depth in moves below the root (a sampled turn is one), the share that reached the opponent's turn, their mean turn changes (turn search reaches further), the network evaluations asked for, and with transpositions the positions found already in the tree (merged) and new (made), with merged's share as transposition_hits.
         """
 
     @property
