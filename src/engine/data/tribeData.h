@@ -4,6 +4,7 @@
 #include "data/terrain.h"
 #include "data/unitData.h"
 #include <array>
+#include <bitset>
 #include <string_view>
 #include <vector>
 
@@ -24,6 +25,9 @@ enum Tribe {
     TRIBE_SIZE
 };
 } // namespace TribeTypes
+
+// a set of tribe types
+using TribeSet = std::bitset<TribeTypes::TRIBE_SIZE>;
 
 using ResourceModifiers = std::array<double, ResourceTypes::RESOURCE_TYPE_SIZE>;
 // every resource at 1

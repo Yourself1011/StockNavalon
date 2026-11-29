@@ -3,7 +3,9 @@
 
 #include "dump.h"
 #include "game.h"
+#include "hex.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <iostream>
 #include <map>
@@ -238,6 +240,36 @@ std::string handle(const std::string &line) {
         std::string field = word(words);
         oracle::setInt(target, field, std::stoi(word(words)));
         return "{}";
+    }
+    if (request == "save") {
+        // the game in its own binary format, as the app passes it on
+        Object *state = game(words);
+        return oracle::savedState(state);
+    }
+    if (request == "load") {
+        // load <version> <state>: a game read back from save's (or the app's)
+        // format, as it was, to be played on with run or apply
+        int version = std::stoi(word(words));
+        Object *state = oracle::deserializeState(oracle::fromHex(word(words)), version);
+        int id = nextGame++;
+        games[id].state = gchandle_new(state, false);
+        games[id].manager = gchandle_new(oracle::manageLoaded(state), false);
+        return "{\"game\":" + std::to_string(id) + "}";
+    }
+    if (request == "commands") {
+        // commands <id> <from>: the commands played from the from-th on
+        // (CommandStack), each in the game's format and as JSON
+        Object *state = game(words);
+        return oracle::commandsSince(state, std::stoi(word(words)));
+    }
+    if (request == "run") {
+        // run <id> <command>: a command in the game's format executed as
+        // played (one the legal list may not offer: a start, nature's turn)
+        Held &g = held(words);
+        Object *command = oracle::deserializeCommand(oracle::fromHex(word(words)));
+        release(g.legal);
+        std::string error = oracle::execute(gchandle_get_target(g.manager), command);
+        return error.empty() ? "{}" : "{\"rejected\":\"" + error + "\"}";
     }
     if (request == "free") {
         int id = -1;

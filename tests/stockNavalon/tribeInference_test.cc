@@ -96,6 +96,26 @@ TEST_CASE("a foreign climate settles an unmet opponent's tribe in 1v1") {
     CHECK(possibleTribes(makeView(game, 0), 1) == tribes({AIMO}));
 }
 
+TEST_CASE("a lighthouse's finders settle an unmet opponent's tribe in 1v1, a mirror match's too") {
+    for (Tribe theirs : {AIMO, VENGIR}) {
+        CAPTURE(theirs);
+        // one climate, so climates tell nothing
+        std::string map = "11 1\n";
+        for (int y = 0; y < 11; y++) {
+            for (int x = 0; x < 11; x++) {
+                map += x == 2 && y == 2 ? "F0^0 " : x == 8 && y == 8 ? "F1^0 " : x == 5 && y == 5 ? "FL^0 " : "F^0 ";
+            }
+        }
+        std::istringstream in(map);
+        Game game(parseMap(in), {VENGIR, theirs});
+        int lighthouse = game.index(5, 5);
+        game.reveal(0, lighthouse);
+        game.reveal(1, lighthouse);
+        REQUIRE_FALSE(game.players[0].hasMet(1));
+        CHECK(possibleTribes(makeView(game, 0), 1) == tribes({theirs}));
+    }
+}
+
 TEST_CASE("in a mirror match, your own climate proves nothing") {
     std::istringstream in(climateMap());
     Game game(parseMap(in), {VENGIR, VENGIR});

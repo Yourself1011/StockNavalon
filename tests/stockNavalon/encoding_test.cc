@@ -6,6 +6,7 @@
 #include "mapgen.h"
 #include "tribeInference.h"
 #include "view.h"
+#include <algorithm>
 #include <map>
 #include <numeric>
 #include <set>
@@ -41,7 +42,8 @@ std::string tinyMap(bool swapped = false) {
 }
 
 // Changes everything `viewer` can't know: unexplored tiles, enemy units they
-// can't see, every opponent's stars, techs and exploration.
+// can't see, every opponent's stars, techs and exploration (except of the
+// lighthouses the viewer found, which show who else did).
 Game scrambleHidden(const Game &game, int viewer) {
     Game other = game;
     for (int t = 0; t < other.size * other.size; t++) {
@@ -77,14 +79,24 @@ Game scrambleHidden(const Game &game, int viewer) {
         player.techs.flip();
         player.techs.set(TechTypes::BASIC);
         player.kills += 3;
-        // a tribe not met yet is hidden too (its climate stays put)
-        if (!other.players[viewer].hasMet(static_cast<int>(p))) {
+        const std::uint32_t bit = std::uint32_t{1} << p;
+        auto sharedLighthouse = [&](const Tile &tile) {
+            return tile.building == ImprovementTypes::LIGHTHOUSE && tile.exploredBy(viewer);
+        };
+        bool shown = std::any_of(other.tiles.begin(), other.tiles.end(), [&](const Tile &tile) {
+            return sharedLighthouse(tile) && (tile.explored & bit);
+        });
+        // a tribe not met yet is hidden too (its climate stays put), unless a
+        // lighthouse shows it
+        if (!other.players[viewer].hasMet(static_cast<int>(p)) && !shown) {
             player.tribe = player.tribe == TribeTypes::XINXI
                                ? TribeTypes::LUXIDOOR
                                : TribeTypes::XINXI;
         }
         for (Tile &tile : other.tiles) {
-            tile.explored |= std::uint32_t{1} << p;
+            if (!sharedLighthouse(tile)) {
+                tile.explored |= bit;
+            }
         }
     }
     return other;
@@ -94,7 +106,7 @@ Game scrambleHidden(const Game &game, int viewer) {
 
 TEST_CASE("encoding sizes follow the spec") {
     EncodingConfig config;
-    CHECK(planeCount(config) == 106);
+    CHECK(planeCount(config) == 107);
     CHECK(globalCount(config) == 149);
     CHECK(actionCount(config) == 26410);
     CHECK(EncodingSlots::PER_TILE == 218);
@@ -229,8 +241,9 @@ TEST_CASE("features land where they should") {
     const int unitOwner = 50 + 2 + 2 + 4;
     CHECK(plane(e, unitOwner + 1, 5, 3) == 1);
     CHECK(plane(e, unitOwner + 2 + RIDER, 5, 3) == 1);
-    // the threats come just before the two shore, two reach and lethal planes
-    const int threat = planeCount(config) - 9;
+    // the threats come just before the two shore, two reach, lethal, AquaCrop
+    // and lighthouse planes
+    const int threat = planeCount(config) - 10;
     // it can move 2 and attack 1 further, but not 4 away
     CHECK(plane(e, threat, 2, 3) == doctest::Approx(0.25));
     CHECK(plane(e, threat, 5, 3) == 0);
@@ -750,7 +763,7 @@ TEST_CASE("the shore shows which unexplored tiles beside shallow water are land"
     CHECK(view.tiles[game.index(4, 3)].knownLand == -1);
     EncodingConfig config{.mapSize = 12};
     Encoded e = encode(game, 0, config);
-    const int n = config.mapSize, shore = planeCount(config) - 6;
+    const int n = config.mapSize, shore = planeCount(config) - 7;
     auto plane = [&](int p, int x, int y) { return e.planes[(p * n + y) * n + x]; };
     CHECK(plane(shore, 5, 3) == 1);
     CHECK(plane(shore + 1, 4, 2) == 1);
@@ -766,7 +779,7 @@ TEST_CASE("reach: where units can step, and the player's cities in danger") {
     int enemy = addUnit(game, 1, UnitTypes::RIDER, 3, 1);
     int own = addUnit(game, 0, UnitTypes::WARRIOR, 1, 2);
     EncodingConfig config;
-    const int n = config.mapSize, reach = planeCount(config) - 4,
+    const int n = config.mapSize, reach = planeCount(config) - 5,
               G = globalCount(config) - 6;
     auto plane = [&](const Encoded &e, int p, int x, int y) {
         return e.planes[(p * n + y) * n + x];
@@ -805,7 +818,7 @@ TEST_CASE("reach: a road step, then one more with the half step left, for either
     addUnit(game, 1, UnitTypes::WARRIOR, 4, 5);
     addUnit(game, 0, UnitTypes::WARRIOR, 1, 3);
     EncodingConfig config;
-    const int n = config.mapSize, reach = planeCount(config) - 4;
+    const int n = config.mapSize, reach = planeCount(config) - 5;
     auto plane = [&](const Encoded &e, int p, int x, int y) {
         return e.planes[(p * n + y) * n + x];
     };
@@ -828,7 +841,7 @@ TEST_CASE("lethal: how close the player's units are to dying, and cities held by
     addUnit(game, 1, UnitTypes::SWORDSMAN, 2, 1);
     addUnit(game, 1, UnitTypes::SWORDSMAN, 2, 2);
     EncodingConfig config;
-    const int n = config.mapSize, lethal = planeCount(config) - 2, G = globalCount(config) - 4;
+    const int n = config.mapSize, lethal = planeCount(config) - 3, G = globalCount(config) - 4;
     auto at = [&](const Encoded &e, int x, int y) { return e.planes[(lethal * n + y) * n + x]; };
     // a full-HP warrior survives one swordsman but not two
     Encoded e = encode(game, 0, config);
@@ -849,4 +862,19 @@ TEST_CASE("lethal: how close the player's units are to dying, and cities held by
     CHECK(at(e, 1, 1) == 0);
     CHECK(at(e, 6, 6) == 0);
     CHECK(e.globals[G - 1] == 0);
+}
+
+TEST_CASE("the lighthouse plane: found by someone else too, in a mirror match as well") {
+    EncodingConfig config;
+    const int n = config.mapSize, finders = planeCount(config) - 1;
+    for (TribeTypes::Tribe theirs : {TribeTypes::BARDUR, TribeTypes::IMPERIUS}) {
+        CAPTURE(theirs);
+        Game game = makeFogGame(fieldMap({"4 4 FL"}), {TribeTypes::IMPERIUS, theirs});
+        int t = game.index(4, 4);
+        auto at = [&](const Encoded &e) { return e.planes[(finders * n + 4) * n + 4]; };
+        game.reveal(0, t);
+        CHECK(at(encode(game, 0, config)) == 0);
+        game.reveal(1, t);
+        CHECK(at(encode(game, 0, config)) == 1);
+    }
 }

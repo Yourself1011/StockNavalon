@@ -5,9 +5,14 @@ stockNavalon is a Polytopia bot: AlphaZero-style search with a neural network, p
 - `src/engine/`: polyengine, the game. It doesn't depend on any bot.
 - `src/stockNavalon/`: the bot's C++ code, built on the engine: encoding, tribe inference, determinization, the search, game records and self-play.
 - `src/oracle/`: the oracle, the real game's own rules loaded from the Steam build, to check the engine against ([`docs/oracle.md`](docs/oracle.md)). The game's files it uses go in `game/`, which is gitignored.
+- `src/live/`: a library loaded into the real app, through which stockNavalon plays its AI seats ([`docs/live.md`](docs/live.md)).
 - `python/stocknavalon/`: the network and training loop (PyTorch).
 - `notes/`: working notes for development: the to-do list, designs not built yet, and what training runs showed.
 - `tests/engine/`, `tests/stockNavalon/`: their tests, in one doctest binary; `tests/python/`: the Python package's.
+
+## LLM Use
+
+The code and documentation in this repo was mainly written by LLMs
 
 ## Setup
 
@@ -36,11 +41,13 @@ cmake --build --preset dev
 ```
 
 Each builds:
+
 - `final_program`: the CLI, against the random bot
 - `play_stocknavalon`: the same CLI, against stockNavalon
 - `run_tests`: the C++ tests
 - `random_game`, `one_ply_search` and `search_vs_random`: the examples
 - `oracle` (macOS): the real game's rules, once `src/oracle/setup.sh` has pinned a copy of the game ([`docs/oracle.md`](docs/oracle.md))
+- `live` (macOS): `liblive.dylib`, loaded into the real app so stockNavalon plays its AI seats ([`docs/live.md`](docs/live.md))
 - the Python module (into `build/<preset>/python`), when the venv has nanobind
 
 The configure step (`cmake --preset ...`) only needs rerunning when the build setup changes. New source files are picked up on the next build.
@@ -88,24 +95,24 @@ ctest --preset dev            # the same with full debug checks, unoptimized (10
 - **How it plays:** `play_stocknavalon` judges positions by the score lead, so expect it to build up score rather than attack.
 - **Against a trained network:** `stocknavalon.play` runs the same CLI with the network's search, from a run directory (its best network, `best.pt`) or a `.pt` snapshot, with the same options plus `--device`:
 
-  ```bash
-  .venv/bin/python -m stocknavalon.play runs/second lakes Imperius Bardur --size 11 --bot 1
-  ```
+    ```bash
+    .venv/bin/python -m stocknavalon.play runs/second lakes Imperius Bardur --size 11 --bot 1
+    ```
 
-  It plays without peace treaties, as in training, unless given `--peace-treaties`, and guesses what's hidden from the network's beliefs (`--no-network-beliefs` for the fixed priors). Without `--seed` it picks a random one and prints it, so a game can be replayed. To watch it play itself, make both seats bots: `--bot 0 --bot 1 --watch`, or `--pov` to see what each bot sees. After each of its turns it shows its own evaluation of the position, as the search's value and a chance of winning (with fog, from what that player can see). `--explain` also lists each decision: the command played and the search's leading moves, with their priors, visits and values. `--turn-search N` (or `off`) picks turn search for every bot, or one value per seat to put two searches against each other, for example `--bot 0 --bot 1 --turn-search off 0 --evaluations 200` (each bot's evaluation line says which it plays; `--evaluations` keeps their cost equal). `--crazy SEAT` makes a seat the real game's own Crazy bot, against you or a `--bot` seat, on the real game's map with its rules checked as you play (needs the oracle and the game set up: [`docs/oracle.md`](docs/oracle.md)).
+    It plays without peace treaties, as in training, unless given `--peace-treaties`, and guesses what's hidden from the network's beliefs (`--no-network-beliefs` for the fixed priors). Without `--seed` it picks a random one and prints it, so a game can be replayed. To watch it play itself, make both seats bots: `--bot 0 --bot 1 --watch`, or `--pov` to see what each bot sees. After each of its turns it shows its own evaluation of the position, as the search's value and a chance of winning (with fog, from what that player can see). `--explain` also lists each decision: the command played and the search's leading moves, with their priors, visits and values. `--turn-search N` (or `off`) picks turn search for every bot, or one value per seat to put two searches against each other, for example `--bot 0 --bot 1 --turn-search off 0 --evaluations 200` (each bot's evaluation line says which it plays; `--evaluations` keeps their cost equal). `--crazy SEAT` makes a seat the real game's own Crazy bot, against you or a `--bot` seat, on the real game's map with its rules checked as you play (needs the oracle and the game set up: [`docs/oracle.md`](docs/oracle.md)).
 
 ### CLI commands
 
-| Cmd | Args  | Description                                    |
-| --- | ----- | ---------------------------------------------- |
-| `l` |       | List the current player's legal commands       |
-| `c` | `n`   | Apply legal command number `n` from `l`        |
-| `e` |       | End turn                                       |
-| `i` | `x y` | Inspect a tile and its unit                    |
+| Cmd | Args  | Description                                                         |
+| --- | ----- | ------------------------------------------------------------------- |
+| `l` |       | List the current player's legal commands                            |
+| `c` | `n`   | Apply legal command number `n` from `l`                             |
+| `e` |       | End turn                                                            |
+| `i` | `x y` | Inspect a tile and its unit                                         |
 | `s` |       | Show the current player's stars, techs, cities, tasks and diplomacy |
-| `p` |       | Print the map                                  |
-| `k` |       | Show the key for the emoji map                 |
-| `q` |       | Quit                                           |
+| `p` |       | Print the map                                                       |
+| `k` |       | Show the key for the emoji map                                      |
+| `q` |       | Quit                                                                |
 
 ## Python
 
@@ -159,6 +166,7 @@ A run bootstraps from score-evaluator games (or the network's own, with `--init`
 - [`docs/tribeInference.md`](docs/tribeInference.md): the spec for working out an unmet opponent's possible tribes exactly from their opening score changes
 - [`docs/encoding.md`](docs/encoding.md): the spec for encoding states and commands as arrays for the network
 - [`docs/oracle.md`](docs/oracle.md): the oracle, the real game's rules from the Steam build: setup, requests, how it works
+- [`docs/live.md`](docs/live.md): stockNavalon playing the AI seats of a game in the real app (`src/live/`)
 - [`docs/cpp.md`](docs/cpp.md): using the engine as a C++ library (linking, commands, fog, `LegalMoves` for search, threads), with compiled examples in `examples/`
 - [`docs/python.md`](docs/python.md): the `polyengine` Python package (setup, commands, full API reference, speed)
 - [`src/engine/GAME.md`](src/engine/GAME.md): the rules spec

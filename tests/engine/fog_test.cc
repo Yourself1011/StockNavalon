@@ -2,6 +2,7 @@
 #include "helpers.h"
 #include "view.h"
 #include <algorithm>
+#include <array>
 
 using namespace UnitTypes;
 using CommandTypes::ATTACK;
@@ -119,6 +120,28 @@ TEST_CASE("finding a lighthouse gives the capital a population, once") {
 
     game.reveal(0, game.index(6, 2));
     CHECK(game.players[0].lighthousesFound == 2);
+}
+
+TEST_CASE("a found lighthouse shows each player who found it by tribe, met or not, as they find it") {
+    for (TribeTypes::Tribe theirs : {TribeTypes::BARDUR, TribeTypes::IMPERIUS}) {
+        CAPTURE(theirs);
+        Game game = makeFogGame(bigMap({"6 6 FL"}), {TribeTypes::IMPERIUS, theirs});
+        int t = game.index(6, 6);
+        std::array<int, TribeTypes::TRIBE_SIZE> none{}, own{}, both{};
+        own[TribeTypes::IMPERIUS] = 1;
+        both = own;
+        both[theirs]++;
+        // not found yet: nothing to see
+        CHECK(makeView(game, 0).tiles[t].lighthouseFinders == none);
+        game.reveal(0, t);
+        CHECK(makeView(game, 0).tiles[t].lighthouseFinders == own);
+        // the opponent finds it too, still unmet: in a mirror match, the
+        // player's tribe twice
+        game.reveal(1, t);
+        REQUIRE_FALSE(game.players[0].hasMet(1));
+        CHECK(makeView(game, 0).tiles[t].lighthouseFinders == both);
+        CHECK(makeView(game, 1).tiles[t].lighthouseFinders == both);
+    }
 }
 
 TEST_CASE("resources show once their tech is researchable") {

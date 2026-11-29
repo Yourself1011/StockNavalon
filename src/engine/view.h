@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game.h"
+#include <array>
 #include <optional>
 #include <vector>
 
@@ -22,6 +23,10 @@ struct PlayerView {
         int turnsToLevelUp = 0;
         // the tribe whose climate the tile is in
         std::optional<TribeTypes::Tribe> climate;
+        // a lighthouse: how many players of each tribe have found it, this
+        // player included, met or not (the game shows each finder's tribe,
+        // not who they are), and live
+        std::array<int, TribeTypes::TRIBE_SIZE> lighthouseFinders{};
         bool road = false;
         // a road this player built themselves
         bool ownRoad = false;

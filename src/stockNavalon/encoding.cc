@@ -7,6 +7,7 @@
 #include "view.h"
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <stdexcept>
 
 using namespace CommandTypes;
@@ -48,7 +49,10 @@ struct Layout {
     // AquaCrop, added after the resources above were laid out (last, so
     // networks from before load with zero weights for it)
     int aquacrop() const { return lethal() + 1; }
-    int count() const { return aquacrop() + 1; }
+    // a lighthouse the player found, shown found by someone else too (last,
+    // as AquaCrop)
+    int otherFinder() const { return aquacrop() + 1; }
+    int count() const { return otherFinder() + 1; }
 };
 
 void checkFits(const Game &game, const EncodingConfig &config) {
@@ -329,6 +333,8 @@ void encodeState(const Game &game, int player, const EncodingConfig &config,
                    : Layout::RESOURCE + tile.resource - ResourceTypes::FRUIT,
                t) = 1;
         }
+        at(layout.otherFinder(), t) =
+            std::accumulate(tile.lighthouseFinders.begin(), tile.lighthouseFinders.end(), 0) > 1;
         at(Layout::ROAD, t) = tile.road;
         if (tile.building >= ImprovementTypes::VILLAGE &&
             tile.building <= ImprovementTypes::TOWEROFWISDOM) {

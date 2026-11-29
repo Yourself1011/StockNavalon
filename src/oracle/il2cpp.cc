@@ -9,11 +9,7 @@ namespace il2cpp {
 IL2CPP_API(IL2CPP_DEFINE)
 #undef IL2CPP_DEFINE
 
-void load(const std::string &library, const std::string &dataDir) {
-    void *handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (handle == nullptr) {
-        throw std::runtime_error(std::string("dlopen: ") + dlerror());
-    }
+void bind(void *handle) {
 #define IL2CPP_RESOLVE(name, ret, params)                                      \
     name = reinterpret_cast<ret(*) params>(dlsym(handle, "il2cpp_" #name));    \
     if (name == nullptr) {                                                     \
@@ -21,6 +17,14 @@ void load(const std::string &library, const std::string &dataDir) {
     }
     IL2CPP_API(IL2CPP_RESOLVE)
 #undef IL2CPP_RESOLVE
+}
+
+void load(const std::string &library, const std::string &dataDir) {
+    void *handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (handle == nullptr) {
+        throw std::runtime_error(std::string("dlopen: ") + dlerror());
+    }
+    bind(handle);
     set_data_dir(dataDir.c_str());
     if (!init("oracle")) {
         throw std::runtime_error("il2cpp_init failed");
@@ -59,6 +63,27 @@ const Method *findMethod(Class *klass, const std::string &name, int params) {
     return method;
 }
 
+const Method *findMethod(Class *klass, const std::string &name,
+                         const std::vector<std::string> &params) {
+    void *iter = nullptr;
+    while (const Method *m = class_get_methods(klass, &iter)) {
+        if (name != method_get_name(m) || method_get_param_count(m) != params.size()) {
+            continue;
+        }
+        bool same = true;
+        for (uint32_t i = 0; i < params.size() && same; i++) {
+            char *type = type_get_name(method_get_param(m, i));
+            same = params[i] == type;
+            il2cpp::free(type);
+        }
+        if (same) {
+            return m;
+        }
+    }
+    throw std::runtime_error(std::string("no method ") + class_get_name(klass) + "." + name +
+                             " with those parameters");
+}
+
 std::string toString(String *s) {
     std::string out;
     if (s == nullptr) {
@@ -94,10 +119,11 @@ Object *invoke(const Method *method, void *instance, void **args) {
     Object *exception = nullptr;
     Object *result = runtime_invoke(method, instance, args, &exception);
     if (exception != nullptr) {
-        char text[4096];
+        char text[4096], trace[4096];
         format_exception(exception, text, sizeof text);
-        throw std::runtime_error(std::string(method_get_name(method)) + ": " +
-                                 text);
+        format_stack_trace(exception, trace, sizeof trace);
+        throw std::runtime_error(std::string(method_get_name(method)) + ": " + text +
+                                 (trace[0] ? std::string(" at ") + trace : ""));
     }
     return result;
 }

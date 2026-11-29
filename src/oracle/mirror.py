@@ -87,7 +87,9 @@ class RealGame:
     def __init__(self, oracle, build, preset, size, tribes, keep_handicaps=False):
         self.process = subprocess.Popen([oracle, build], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, text=True, bufsize=1)
-        self.ask_raw()  # the version line
+        self.version = self.ask_raw()["version"]
+        if preset is None:
+            return  # loaded by the caller (LoadedGame)
         reply = self.ask(f"new {preset} {size} might crazy {' '.join(tribes)}")
         if "error" in reply:
             raise RuntimeError(reply["error"])
@@ -120,6 +122,10 @@ class RealGame:
         return self.ask("legal 0")
 
     def apply(self, k):
+        """The k-th command of the last legal list, or ("run", hex): a
+        command in the game's own format, played as it was elsewhere."""
+        if isinstance(k, tuple):
+            return self.ask(f"run 0 {k[1]}")
         return self.ask(f"apply 0 {k}")
 
     def ai_move(self):
@@ -131,6 +137,18 @@ class RealGame:
     def close(self):
         self.process.stdin.close()
         self.process.wait()
+
+
+class LoadedGame(RealGame):
+    """A game the oracle reads back from the game's own format (`load`):
+    another process's game, such as the app's, to be followed command by
+    command with apply(("run", hex))."""
+
+    def __init__(self, oracle, build, version, state_hex):
+        super().__init__(oracle, build, None, None, None)
+        reply = self.ask(f"load {version} {state_hex}")
+        if "error" in reply:
+            raise RuntimeError(reply["error"])
 
 
 # the game's directions, in its order (a unit's facing)
@@ -472,13 +490,15 @@ class Lockstep:
     two are compared before each. The real game's map starts ours; seats in
     `ai_seats` are played by the game's own AI, with Crazy's handicap moved
     onto them (the game makes its first seat the person). Used by play() and
-    by the terminal game (stocknavalon.play --crazy)."""
+    by the terminal game (stocknavalon.play --crazy). With `real`, a real
+    game already going (stocknavalon.live's copy of the app's game) instead
+    of a new one."""
 
-    def __init__(self, args, seed, tribes, ai_seats=()):
+    def __init__(self, args, seed, tribes, ai_seats=(), real=None):
         self.args, self.seed, self.ai_seats = args, seed, tuple(ai_seats)
         preset = mapstats.PRESETS.get(args.type, args.type)
-        self.real = RealGame(args.oracle, args.build, preset, args.size, tribes,
-                             keep_handicaps=bool(ai_seats))
+        self.real = real or RealGame(args.oracle, args.build, preset, args.size, tribes,
+                                     keep_handicaps=bool(ai_seats))
         state = self.real.state()
         self.seat_of = {}
         for player in state["PlayerStates"]:

@@ -1,6 +1,6 @@
 # Tribe inference: ruling tribes out from the opening
 
-The spec for working out which tribes an unmet opponent could be, from public information. It's part of stockNavalon ([`stockNavalon.md`](stockNavalon.md)), in `src/stockNavalon/tribeInference.h`: a starting-score filter, a climate filter, and a search over score changes. Open items are in [`notes/todo.md`](../notes/todo.md).
+The spec for working out which tribes an unmet opponent could be, from public information. It's part of stockNavalon ([`stockNavalon.md`](stockNavalon.md)), in `src/stockNavalon/tribeInference.h`: a starting-score filter, a filter on the tribes seen (climates and lighthouse finders), and a search over score changes. Open items are in [`notes/todo.md`](../notes/todo.md).
 
 ## 1. Why exact, and what it guarantees
 
@@ -24,7 +24,7 @@ TribeSet possibleTribes(const PlayerView &view, int opponent,
                         const TribeInferenceConfig &config = {});
 ```
 
-Also exposed: `climatesSeen`, `tribesWithStartingScore`, `startingExplored` (the tiles a tribe started with explored, given its starting score), `possibleCapitalTiles` (where its capital could be), `scoreChangesFit` (the search alone) and `searchModelScore` (for the coverage test). Python: `pe.possible_tribes`, `pe.score_changes_fit`, `pe.climates_seen`, `pe.tribes_with_starting_score`, `pe.starting_explored`.
+Also exposed: `climatesSeen`, `unexplainedLighthouseFinders`, `tribesWithStartingScore`, `startingExplored` (the tiles a tribe started with explored, given its starting score), `possibleCapitalTiles` (where its capital could be), `scoreChangesFit` (the search alone) and `searchModelScore` (for the coverage test). Python: `pe.possible_tribes`, `pe.score_changes_fit`, `pe.climates_seen`, `pe.tribes_with_starting_score`, `pe.starting_explored`.
 
 **Inputs,** all public or the viewer's own knowledge:
 - the opponent's published scores (`view.scoreHistory`)
@@ -103,12 +103,14 @@ In `tests/stockNavalon/tribeInference_test.cc`:
 - **Determinization:** the tribe is sampled only from the possible set, and the capital is placed on one of `possibleCapitalTiles`.
 - **Belief model:** the tribe head's target is masked to the possible set, so it only has to say which of them is likely.
 
-### 8.1 Climate
+### 8.1 Climates and lighthouses
 
-Each tile shows its tribe's climate (GAME.md section 16). For an unmet opponent:
-- **A foreign climate seen** that the tribes already known can't explain belongs to some unmet opponent. When there's only one, their set narrows to it.
-- **Only your own climate seen** proves nothing, since mirror matches are possible.
-- **With more unmet players,** a foreign climate means *some* of them is that tribe, not which one, so it isn't applied.
+Each tile shows its tribe's climate (GAME.md section 16), and a lighthouse you've found shows each player who found it by tribe (GAME.md section 14; `PlayerView::TileView::lighthouseFinders`). For an unmet opponent:
+- **A foreign climate seen** that the tribes already known can't explain belongs to some unmet opponent. Only your own climate proves nothing, since mirror matches are possible.
+- **A tribe shown on a lighthouse** more often than the known players of it (you and those met) explain belongs to an unmet player (`unexplainedLighthouseFinders`). Since each finder shows, this works in a mirror match too: your own tribe twice.
+- **When only one opponent is unmet,** their set narrows to the unexplained tribes. With more unmet players, a tribe means *some* of them is that tribe, not which one, so it isn't applied.
+
+Determinization also keeps a sampled opponent's exploration in line with the lighthouses: they've explored exactly the found lighthouses showing a finder besides the player.
 
 ## 9. Measurements
 

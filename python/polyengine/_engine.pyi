@@ -774,6 +774,12 @@ class PlayerView:
             """The tribe whose climate the tile is in"""
 
         @property
+        def lighthouse_finders(self) -> list[Tribe]:
+            """
+            A lighthouse: each player who has found it, by tribe (this player included, met or not; a tribe twice for two of its players).
+            """
+
+        @property
         def road(self) -> bool: ...
 
         @property
@@ -1880,7 +1886,7 @@ def determinize(game: Game, player: int, seed: int, encoding: Encoding | None = 
 
 def possible_tribes(view: PlayerView, opponent: int, turns: int = 1, max_states: int = 5000, max_work: int = 50000) -> list[Tribe]:
     """
-    The tribes the opponent could be, from their starting score, the climates seen and their first `turns` score changes (docs/tribeInference.md). Always includes the real one; the limits only bound the time.
+    The tribes the opponent could be, from their starting score, the tribes seen (climates, lighthouse finders) and their first `turns` score changes (docs/tribeInference.md). Always includes the real one; the limits only bound the time.
     """
 
 def score_changes_fit(view: PlayerView, opponent: int, tribe: Tribe, turns: int = 1, max_states: int = 5000, max_work: int = 50000) -> bool:
@@ -1890,6 +1896,11 @@ def score_changes_fit(view: PlayerView, opponent: int, tribe: Tribe, turns: int 
 
 def climates_seen(view: PlayerView) -> list[Tribe]:
     """The tribes whose climate the player has seen."""
+
+def unexplained_lighthouse_finders(view: PlayerView) -> list[Tribe]:
+    """
+    The tribes shown on a lighthouse the player has found more often than the known players of that tribe explain: each belongs to an unmet player.
+    """
 
 def tribes_with_starting_score(score: int) -> list[Tribe]:
     """The tribes that could start the game with this score."""

@@ -4,9 +4,11 @@
 #include "moveSearch.h"
 #include "view.h"
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 
 using namespace TechTypes;
@@ -61,6 +63,24 @@ TribeSet climatesSeen(const PlayerView &view) {
         }
     }
     return seen;
+}
+
+TribeSet unexplainedLighthouseFinders(const PlayerView &view) {
+    std::array<int, TribeTypes::TRIBE_SIZE> known{};
+    for (const std::optional<TribeTypes::Tribe> &tribe : view.tribes) {
+        if (tribe) {
+            known[*tribe]++;
+        }
+    }
+    TribeSet out;
+    for (const PlayerView::TileView &tile : view.tiles) {
+        for (int t = 0; t < TribeTypes::TRIBE_SIZE; t++) {
+            if (tile.explored && tile.lighthouseFinders[t] > known[t]) {
+                out.set(t);
+            }
+        }
+    }
+    return out;
 }
 
 // ---- the score-change search (docs/tribeInference.md sections 3 to 6) ----
@@ -1434,10 +1454,12 @@ TribeSet possibleTribes(const PlayerView &view, int opponent,
         }
     }
 
-    // Climates: every foreign climate seen belongs to some opponent. When
-    // this is the only opponent not yet met, a foreign climate not explained
-    // by the tribes already known must be theirs. Seeing only your own
-    // climate proves nothing, since both players can pick the same tribe.
+    // Climates: every foreign climate seen belongs to some opponent; seeing
+    // only your own proves nothing, since both players can pick the same
+    // tribe. Lighthouses show each finder's tribe, so a tribe shown more
+    // often than the known players of it explain belongs to an unmet one,
+    // your own tribe included. When this is the only opponent not yet met,
+    // such a tribe must be theirs.
     TribeSet foreign = climatesSeen(view);
     int unmet = 0;
     for (std::size_t q = 0; q < view.tribes.size(); q++) {
@@ -1447,6 +1469,7 @@ TribeSet possibleTribes(const PlayerView &view, int opponent,
             unmet++;
         }
     }
+    foreign |= unexplainedLighthouseFinders(view);
     if (unmet == 1 && foreign.any()) {
         possible &= foreign;
     }

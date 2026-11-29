@@ -14,6 +14,31 @@ namespace oracle {
 // loads its rules data. Returns the game version.
 int start(const std::string &buildDir);
 
+// Inside the running app (src/live/): its assemblies, already loaded and
+// set up, rules data included. il2cpp::bind first.
+void attachRunning();
+
+// The game's own binary formats, for passing a game between processes: a
+// state as GameState.Serialize writes it at its own version, and read back
+// at that version; a command as CommandBase.ToByteArray writes it (its
+// version inside).
+int stateVersion(il2cpp::Object *state);
+std::string serializeState(il2cpp::Object *state);
+il2cpp::Object *deserializeState(const std::string &bytes, int version);
+std::string serializeCommand(il2cpp::Object *command, int version);
+il2cpp::Object *deserializeCommand(const std::string &bytes);
+
+// As answers (docs/oracle.md, save and commands): {"version", "state"} with
+// the state in hex, and {"count", "commands"}, each command played from the
+// from-th on (CommandStack) as {"hex", "command": its JSON}
+std::string savedState(il2cpp::Object *state);
+std::string commandsSince(il2cpp::Object *state, int from);
+
+// An ActionManager for a game read back as it was (deserializeState),
+// started or not: every player made a person as in startMatch, handicaps
+// kept. Its commands are then executed as they were played.
+il2cpp::Object *manageLoaded(il2cpp::Object *state);
+
 // The value of one of the game's own enums by name, ignoring case: enumType
 // is "MapPreset", "GameMode", "BotDifficulty" or "TribeType". Throws on an
 // unknown name.

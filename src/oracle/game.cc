@@ -1,5 +1,8 @@
 #include "game.h"
 
+#include "dump.h"
+#include "hex.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -321,6 +324,14 @@ Object *createLocalGame(const LocalGame &game) {
     setField<uint8_t>(own, "<Id>k__BackingField", 1);
     setField<int>(own, "tribe", game.tribes[0]);
     setField<bool>(own, "hasChosenTribe", true);
+    // the app gives the person their account's id: an empty one here, since
+    // a person without any can't be read back (GameState.Deserialize)
+    {
+        Field *account = class_get_field_from_name(object_get_class(own), "<AccountId>k__BackingField");
+        Field *has = class_get_field_from_name(class_from_type(field_get_type(account)), "hasValue");
+        // (a value type's field offsets count the object header, 0x10)
+        *(fieldAddress(own, "<AccountId>k__BackingField") + field_get_offset(has) - 0x10) = 1;
+    }
 
     // the game's AI, with the chosen tribes
     Class *utils = logicClass("", "GameStateUtils");
@@ -519,6 +530,102 @@ std::string execute(Object *actionManager, Object *command) {
         call(actionManager, "ForceUpdate", 0, nullptr);
     }
     return ok ? "" : (error ? toString(error) : "rejected");
+}
+
+void attachRunning() {
+    logic = image("GameLogicAssembly.dll");
+    backend = image("PolytopiaBackendBase.dll");
+}
+
+namespace {
+Class *ioClass(const char *name) { return findClass(image("mscorlib.dll"), "System.IO", name); }
+
+// a byte[]'s contents, and a new byte[] of these
+std::string fromBytes(Object *array) {
+    uint32_t n = array_length(reinterpret_cast<Array *>(array));
+    return std::string(reinterpret_cast<char *>(array) + 0x20, n);
+}
+Object *toBytes(const std::string &bytes) {
+    Class *byte = findClass(image("mscorlib.dll"), "System", "Byte");
+    Object *array = reinterpret_cast<Object *>(array_new(byte, bytes.size()));
+    std::copy(bytes.begin(), bytes.end(), reinterpret_cast<char *>(array) + 0x20);
+    return array;
+}
+// a MemoryStream over these bytes
+Object *streamOf(const std::string &bytes) {
+    Class *memory = ioClass("MemoryStream");
+    Object *stream = object_new(memory);
+    void *args[] = {toBytes(bytes)};
+    invoke(findMethod(memory, ".ctor", std::vector<std::string>{"System.Byte[]"}), stream, args);
+    return stream;
+}
+} // namespace
+
+int stateVersion(Object *state) { return unboxInt(call(state, "get_Version", 0, nullptr)); }
+
+std::string serializeState(Object *state) {
+    Object *stream = construct(ioClass("MemoryStream"));
+    void *streamArg[] = {stream};
+    Object *writer = constructWith(ioClass("BinaryWriter"), 1, streamArg);
+    int version = stateVersion(state);
+    void *args[] = {writer, &version};
+    call(state, "Serialize", 2, args);
+    call(writer, "Flush", 0, nullptr);
+    return fromBytes(call(stream, "ToArray", 0, nullptr));
+}
+
+Object *deserializeState(const std::string &bytes, int version) {
+    void *streamArg[] = {streamOf(bytes)};
+    Object *reader = constructWith(ioClass("BinaryReader"), 1, streamArg);
+    Object *state = construct(logicClass("", "GameState"));
+    void *args[] = {reader, &version};
+    call(state, "Deserialize", 2, args);
+    return state;
+}
+
+std::string serializeCommand(Object *command, int version) {
+    void *args[] = {command, &version};
+    return fromBytes(callStatic(logicClass("", "CommandBase"), "ToByteArray", 2, args));
+}
+
+Object *deserializeCommand(const std::string &bytes) {
+    Object *command = nullptr;
+    int version = 0;
+    void *args[] = {toBytes(bytes), &command, &version};
+    bool read = *static_cast<bool *>(object_unbox(
+        callStatic(logicClass("", "CommandBase"), "FromByteArray", 3, args)));
+    if (!read || command == nullptr) {
+        throw std::runtime_error("not a command");
+    }
+    return command;
+}
+
+std::string savedState(Object *state) {
+    return "{\"version\":" + std::to_string(stateVersion(state)) + ",\"state\":\"" +
+           toHex(serializeState(state)) + "\"}";
+}
+
+std::string commandsSince(Object *state, int from) {
+    int version = stateVersion(state);
+    std::vector<void *> stack = elements(getField<Object *>(state, "<CommandStack>k__BackingField"));
+    std::string out = "{\"count\":" + std::to_string(stack.size()) + ",\"commands\":[";
+    for (std::size_t k = static_cast<std::size_t>(std::max(from, 0)); k < stack.size(); k++) {
+        Object *command = static_cast<Object *>(stack[k]);
+        out += (k > static_cast<std::size_t>(std::max(from, 0)) ? "," : "") + std::string("{\"hex\":\"") +
+               toHex(serializeCommand(command, version)) + "\",\"command\":" + dump(command) + "}";
+    }
+    return out + "]}";
+}
+
+Object *manageLoaded(Object *state) {
+    for (void *p : elements(getField<Object *>(state, "<PlayerStates>k__BackingField"))) {
+        Object *player = static_cast<Object *>(p);
+        if (getField<uint8_t>(player, "<Id>k__BackingField") != 255) {
+            setField<bool>(player, "<AutoPlay>k__BackingField", false);
+        }
+    }
+    void *stateArg[] = {state};
+    return constructWith(logicClass("", "ActionManager"), 1, stateArg);
 }
 
 } // namespace oracle

@@ -4,6 +4,7 @@
 #include "tribeInference.h"
 #include "view.h"
 #include <algorithm>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -926,6 +927,23 @@ std::optional<Game> sample(const Game &real, int player,
             explore(u.tile, g.sightRange(u));
         }
     }
+    // A lighthouse the player has found shows each player who found it
+    // (GAME.md section 14): they've found exactly the ones showing a finder
+    // besides the player
+    std::vector<char> unfound(tiles, 0);
+    for (int t = 0; t < tiles; t++) {
+        if (!known(t) || view.tiles[t].building != ImprovementTypes::LIGHTHOUSE) {
+            continue;
+        }
+        const auto &finders = view.tiles[t].lighthouseFinders;
+        if (std::accumulate(finders.begin(), finders.end(), 0) > 1) {
+            g.tiles[t].explored |= bit;
+        } else if (g.tiles[t].explored & bit) {
+            return reject("a lighthouse they haven't found in their sight");
+        } else {
+            unfound[t] = 1;
+        }
+    }
     if (detail == Detail::EVERYTHING) {
         // Their published score, with what the player did to them since, has
         // to come out exactly; exploration is the slack (section 5.5)
@@ -937,7 +955,7 @@ std::optional<Game> sample(const Game &real, int player,
         auto unexplored = [&] {
             int n = 0;
             for (int t = 0; t < tiles; t++) {
-                n += !(g.tiles[t].explored & bit);
+                n += !(g.tiles[t].explored & bit) && !unfound[t];
             }
             return n;
         };
@@ -969,7 +987,7 @@ std::optional<Game> sample(const Game &real, int player,
                     continue;
                 }
                 g.forEachNeighbour(t, [&](int n) {
-                    if (!(g.tiles[n].explored & bit)) {
+                    if (!(g.tiles[n].explored & bit) && !unfound[n]) {
                         edge[n] = 1;
                     }
                 });

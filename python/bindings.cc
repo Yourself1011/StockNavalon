@@ -610,6 +610,18 @@ void bindView(nb::module_ &m) {
                 "Temples: turns until the next level, 0 at the top level")
         .def_ro("climate", &PlayerView::TileView::climate,
                 "The tribe whose climate the tile is in")
+        .def_prop_ro(
+            "lighthouse_finders",
+            [](const PlayerView::TileView &tile) {
+                std::vector<TribeTypes::Tribe> out;
+                for (int t = 0; t < TribeTypes::TRIBE_SIZE; t++) {
+                    out.insert(out.end(), tile.lighthouseFinders[t],
+                               static_cast<TribeTypes::Tribe>(t));
+                }
+                return out;
+            },
+            "A lighthouse: each player who has found it, by tribe (this player "
+            "included, met or not; a tribe twice for two of its players).")
         .def_ro("road", &PlayerView::TileView::road)
         .def_ro("own_road", &PlayerView::TileView::ownRoad,
                 "A road this player built themselves.")
@@ -1880,7 +1892,8 @@ void bindEncoding(nb::module_ &m) {
         "view"_a, "opponent"_a, "turns"_a = defaults.turns,
         "max_states"_a = defaults.maxStates, "max_work"_a = defaults.maxWork,
         "The tribes the opponent could be, from their starting score, the "
-        "climates seen and their first `turns` score changes "
+        "tribes seen (climates, lighthouse finders) and their first `turns` "
+        "score changes "
         "(docs/tribeInference.md). Always includes the real one; the limits "
         "only bound the time.");
     m.def(
@@ -1900,6 +1913,14 @@ void bindEncoding(nb::module_ &m) {
             return tribeList(climatesSeen(view));
         },
         "view"_a, "The tribes whose climate the player has seen.");
+    m.def(
+        "unexplained_lighthouse_finders",
+        [tribeList](const PlayerView &view) {
+            return tribeList(unexplainedLighthouseFinders(view));
+        },
+        "view"_a,
+        "The tribes shown on a lighthouse the player has found more often than the "
+        "known players of that tribe explain: each belongs to an unmet player.");
     m.def(
         "tribes_with_starting_score",
         [tribeList](int score) { return tribeList(tribesWithStartingScore(score)); },

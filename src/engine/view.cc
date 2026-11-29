@@ -105,6 +105,13 @@ PlayerView makeView(const Game &game, int player, bool everything) {
         if (t.climate >= 0) {
             tv.climate = static_cast<TribeTypes::Tribe>(t.climate);
         }
+        if (t.building == ImprovementTypes::LIGHTHOUSE) {
+            for (std::size_t p = 0; p < game.players.size(); p++) {
+                if (game.explored(static_cast<int>(p), tile)) {
+                    tv.lighthouseFinders[game.players[p].tribe]++;
+                }
+            }
+        }
         if (isTemple(t.building)) {
             tv.level = game.templeLevel(tile);
             tv.turnsToLevelUp = game.templeTurnsToLevelUp(tile);

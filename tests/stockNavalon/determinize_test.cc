@@ -6,6 +6,7 @@
 #include "mapgen.h"
 #include "tribeInference.h"
 #include "view.h"
+#include <numeric>
 
 using namespace TribeTypes;
 
@@ -63,7 +64,7 @@ Game randomGame(std::uint64_t seed, int commands) {
 } // namespace
 
 TEST_CASE("a sample agrees with everything the player knows") {
-    int samples = 0, boats = 0;
+    int samples = 0, boats = 0, lighthouses = 0;
     DeterminizeStats stats;
     for (std::uint64_t seed = 0; seed < 24; seed++) {
         for (int commands : {0, 40, 150, 400}) {
@@ -98,6 +99,14 @@ TEST_CASE("a sample agrees with everything the player knows") {
                 }
                 // the player's input can't tell the sample from the real game
                 CHECK(encode(*sample, player) == encode(real, player));
+                // nor can the lighthouses they've found
+                PlayerView realView = makeView(real, player);
+                for (std::size_t t = 0; t < realView.tiles.size(); t++) {
+                    const auto &finders = realView.tiles[t].lighthouseFinders;
+                    lighthouses += std::accumulate(finders.begin(), finders.end(), 0) > 1;
+                    CHECK(sampleView.tiles[t].lighthouseFinders ==
+                          realView.tiles[t].lighthouseFinders);
+                }
                 if (detail == Detail::EVERYTHING) {
                     CHECK(sample->score(q) == real.publishedScore(q) +
                                                   real.effectsSincePublished(player, q));
@@ -112,7 +121,8 @@ TEST_CASE("a sample agrees with everything the player knows") {
         }
     }
     MESSAGE(samples << " samples; " << stats.rejected << " of " << stats.tries
-                    << " draws rejected; " << boats << " boats sampled in the fog");
+                    << " draws rejected; " << boats << " boats sampled in the fog; "
+                    << lighthouses << " lighthouses shown found by both");
     CHECK(samples > 100);
 }
 

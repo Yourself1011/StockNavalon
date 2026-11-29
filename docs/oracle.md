@@ -49,6 +49,10 @@ One request a line on stdin, one JSON answer a line on stdout. The first line ou
 | `act <id> <ActionClass> <args>` | `{}`: one of the game's own actions (`BuildAction`, `TrainAction`, `IncreasePopulationAction`, ...) made by its constructor with that many arguments (enum values by name, coordinates as `x,y`, numbers, 1 or 0) and run to the end; for setting up scenarios |
 | `set <id> <what> ... <field> <value>` | `{}`: an integer, enum or bool field set directly: `game`, `player <playerId>`, `tile <x> <y>`, `unit <x> <y>`, `improvement <x> <y>` |
 | `apply <id> <k>` | `{}`, or `{"rejected": error}`: the k-th command of the last `legal` list (or with `ai`, the AI's last command), executed by the game's `ActionManager`, which is then run (`ForceUpdate`) until the actions the command queued are all done |
+| `save <id>` | `{"version": v, "state": hex}`: the game in its own binary format (`GameState.Serialize` at its version, which it writes first) |
+| `load <version> <hex>` | `{"game": id}`: a game read back from that format (`GameState.Deserialize`), as it was: started or not, every seat a person, handicaps kept |
+| `commands <id> <from>` | `{"count": n, "commands": [...]}`: the commands played from the from-th on (`CommandStack`), each `{"hex", "command"}`: the game's format (`CommandBase.ToByteArray`) and JSON |
+| `run <id> <hex>` | `{}`, or `{"rejected": error}`: a command in the game's format, executed as `apply` does, offered or not (a start, nature's turn). A game loaded from its start and run through its commands is the same game again, apart from caches (`Map.continents`, `villageNameHash`) |
 | `free <id>` | `{}`, and the game is gone |
 
 ```bash

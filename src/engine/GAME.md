@@ -489,7 +489,7 @@ Each task appears once its trigger happens. Completing it lets the player build 
 
 - **Monument stats:** each gives +3 population and is worth 400 points.
 - **Placement:** on field or shallow water (data file; wiki), presumably within your borders. Each monument is unique.
-- **Lighthouses:** finding one gives +1 population to your capital (game; wiki).
+- **Lighthouses:** finding one gives +1 population to your capital (game; wiki). A lighthouse you've found shows each player who has found it by their tribe, met or not (the tribe, not who they are; in a mirror match your tribe shows twice), kept up to date as others find it (game).
 
 Source: <https://polytopia.fandom.com/wiki/Monuments>
 

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace il2cpp {
 
@@ -76,11 +77,13 @@ using GCHandle = void *;
     X(array_new, Array *, (Class *, uintptr_t))                                \
     X(thread_attach, Thread *, (Domain *))                                     \
     X(format_exception, void, (const Object *, char *, int))                   \
+    X(format_stack_trace, void, (const Object *, char *, int))                 \
     X(gc_disable, void, ())                                                    \
     X(gc_enable, void, ())                                                     \
     X(gchandle_new, GCHandle, (Object *, bool))                                \
     X(gchandle_get_target, Object *, (GCHandle))                               \
-    X(gchandle_free, void, (GCHandle))
+    X(gchandle_free, void, (GCHandle))                                         \
+    X(free, void, (void *))
 
 #define IL2CPP_DECLARE(name, ret, params) extern ret(*name) params;
 IL2CPP_API(IL2CPP_DECLARE)
@@ -89,6 +92,9 @@ IL2CPP_API(IL2CPP_DECLARE)
 // Loads the library and starts the runtime. dataDir holds
 // Metadata/global-metadata.dat. Throws std::runtime_error on failure.
 void load(const std::string &library, const std::string &dataDir);
+// Inside the running app (src/live/): the API of its library, already loaded
+// (a dlopen handle) and started by the app. Throws on a missing export.
+void bind(void *handle);
 
 // The image of an assembly by name ("GameLogicAssembly.dll"), or throws.
 const Image *image(const std::string &name);
@@ -97,6 +103,10 @@ Class *findClass(const Image *image, const std::string &ns,
                  const std::string &name);
 // A method by name and parameter count (-1: any), or throws.
 const Method *findMethod(Class *klass, const std::string &name, int params);
+// A method by name and its parameters' type names ("System.Byte[]"), for
+// overloads with the same count, or throws.
+const Method *findMethod(Class *klass, const std::string &name,
+                         const std::vector<std::string> &params);
 
 // A managed string as UTF-8.
 std::string toString(String *s);

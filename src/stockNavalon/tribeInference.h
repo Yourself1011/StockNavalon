@@ -4,8 +4,8 @@
 // (docs/tribeInference.md). Exact and sound: the opponent's real tribe is
 // always in the set.
 //
-// Three filters: the starting score, climates seen, and a search over the
-// opponent's opening score changes.
+// Three filters: the starting score, the tribes seen (climates, lighthouse
+// finders), and a search over the opponent's opening score changes.
 
 #include "data/tribeData.h"
 #include <bitset>
@@ -13,8 +13,6 @@
 
 class Game;
 struct PlayerView;
-
-using TribeSet = std::bitset<TribeTypes::TRIBE_SIZE>;
 
 struct TribeInferenceConfig {
     // How many of the opponent's score changes the search follows. Only
@@ -35,6 +33,11 @@ TribeSet possibleTribes(const PlayerView &view, int opponent,
 
 // The tribes whose climate the player has seen on some explored tile
 TribeSet climatesSeen(const PlayerView &view);
+
+// The tribes shown on a lighthouse the player has found more often than the
+// players known to be of that tribe (the player and those met) could
+// explain: each belongs to an unmet player
+TribeSet unexplainedLighthouseFinders(const PlayerView &view);
 
 // The tribes whose starting score could be exactly `score`: a tribe's fixed
 // starting score (start tech, start unit, capital and its 9 border tiles)

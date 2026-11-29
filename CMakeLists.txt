@@ -114,6 +114,13 @@ if(APPLE)
     file(GLOB ORACLE_SOURCES CONFIGURE_DEPENDS src/oracle/*.cc)
     add_executable(oracle ${ORACLE_SOURCES})
     polyengine_warnings(oracle)
+
+    # The live game (docs/live.md): loaded into the running app, the oracle's
+    # view of the game served to stockNavalon, its AI seats played by it
+    add_library(live SHARED src/live/live.cc src/live/hook.cc src/oracle/il2cpp.cc
+                src/oracle/game.cc src/oracle/dump.cc)
+    target_include_directories(live PRIVATE src/oracle)
+    polyengine_warnings(live)
 endif()
 
 # Tests, run with ctest. Both run from the repo root, where the fixed map
