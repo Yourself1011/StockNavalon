@@ -585,6 +585,9 @@ class Game {
     // explores the tile for the player; finding a lighthouse gives the
     // capital a population
     void reveal(int player, int tile);
+    // marks the 5x5 around a capital explored for the player, as at the
+    // start of the game: all but a lighthouse, which still has to be found
+    void exploreStartingSquare(int player, int capitalTile);
 
     // ---- setting up a position (tests, src/oracle/scenarios.py) ----
     // builds as the player would, without paying, with everything that

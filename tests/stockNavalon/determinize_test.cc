@@ -534,3 +534,25 @@ TEST_CASE("an opponent's tribe no inference allows stops determinization, with w
                              std::runtime_error);
     }
 }
+
+TEST_CASE("a lighthouse in the opponent's starting square isn't found at the start, in a sample either") {
+    // their capital at (9,9) with a lighthouse two tiles off, which the
+    // player has found: the real game leaves it unexplored for them, so a
+    // sample must too, not turn every draw down
+    Game real = makeFogGame(bigMap({"11 11 FL"}));
+    real.reveal(0, real.index(11, 11));
+    // their capital seen, so samples keep it there
+    real.reveal(0, real.index(9, 9));
+    REQUIRE_FALSE(real.explored(1, real.index(11, 11)));
+    Beliefs beliefs = priorBeliefs(makeView(real, 0));
+    int fit = 0;
+    for (std::uint64_t seed = 0; seed < 10; seed++) {
+        std::optional<Game> sample =
+            determinize(real, 0, beliefs, seed, Detail::TILES_AND_UNITS, 20);
+        if (sample) {
+            fit++;
+            CHECK_FALSE(sample->explored(1, sample->index(11, 11)));
+        }
+    }
+    CHECK(fit == 10);
+}

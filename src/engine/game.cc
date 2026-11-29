@@ -43,14 +43,7 @@ Game::Game(const MapData &map, const std::vector<TribeTypes::Tribe> &tribes,
         players[i].capital = city;
         spawnUnit(player, tribe.startUnit, tile, city);
 
-        // the 5x5 around the capital starts explored, except a lighthouse,
-        // which still has to be found
-        tiles[tile].explored |= std::uint32_t{1} << player;
-        forEachInRadius(tile, Rules::START_EXPLORED_RADIUS, [&](int t) {
-            if (tiles[t].building != ImprovementTypes::LIGHTHOUSE) {
-                tiles[t].explored |= std::uint32_t{1} << player;
-            }
-        });
+        exploreStartingSquare(player, tile);
     }
 
     // each tile's climate: from the map, or else its nearest capital's (the

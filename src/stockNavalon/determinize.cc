@@ -914,7 +914,7 @@ std::optional<Game> sample(const Game &real, int player,
                           [&](int t) { g.tiles[t].explored |= bit; });
     };
     if (them.capital >= 0) {
-        explore(g.cities[them.capital].tile, Rules::START_EXPLORED_RADIUS);
+        g.exploreStartingSquare(q, g.cities[them.capital].tile);
     }
     for (int t = 0; t < tiles; t++) {
         int c = g.tiles[t].territory;

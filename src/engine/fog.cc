@@ -80,6 +80,16 @@ void Game::reveal(int player, int tile) {
     }
 }
 
+void Game::exploreStartingSquare(int player, int capitalTile) {
+    // marked, not revealed: nothing is found, and the capital isn't set up yet
+    tiles[capitalTile].explored |= std::uint32_t{1} << player;
+    forEachInRadius(capitalTile, Rules::START_EXPLORED_RADIUS, [&](int t) {
+        if (tiles[t].building != ImprovementTypes::LIGHTHOUSE) {
+            tiles[t].explored |= std::uint32_t{1} << player;
+        }
+    });
+}
+
 void Game::revealAround(int player, int tile, int radius) {
     reveal(player, tile);
     forEachInRadius(tile, radius, [&](int t) { reveal(player, t); });
