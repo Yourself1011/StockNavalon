@@ -61,5 +61,15 @@ class FogSchedule:
         elif verdict == "pass":
             self.failures = 0
 
+    def finish(self, step: int):
+        """Taken as already ramped to all fog by `step` (a network trained
+        with full fog before the schedule's state was kept with it)."""
+        self.start_step = step - self.ramp_steps
+        self.paused_steps = 0
+
+    def restore(self, state: dict):
+        for key in ("start_step", "paused_steps", "failures", "last_step"):
+            setattr(self, key, state[key])
+
     def state(self) -> dict:
         return asdict(self)

@@ -437,7 +437,9 @@ def test_a_runs_settings_bootstrap_self_play_and_gates(tmp_path):
     args = parser().parse_args(["--dir", str(tmp_path)])
     settings = self_play_settings(args, fog_share=1.0)
     assert settings.search.root_noise and settings.search.gumbel
-    assert settings.search.simulations == args.simulations
+    # the budget in network evaluations (--evaluations 128)
+    assert settings.search.simulations == args.evaluations == 128
+    assert settings.search.count_evaluations
     bootstrap = settings.copy()
     bootstrap.network_beliefs = False
     bootstrap.search.simulations = 6
@@ -445,9 +447,14 @@ def test_a_runs_settings_bootstrap_self_play_and_gates(tmp_path):
     games = pe.play_games(bootstrap, 2, seed=1, threads=1)
     assert len(games) == 2
     gate = search_config(args, simulations=args.eval_simulations)
-    # the run's search: turn search 0, the most likely replies first
+    # the run's search: turn search 8, the most likely command first,
+    # transpositions
     assert gate.simulations == args.eval_simulations and gate.turn_search
-    assert gate.command_visits == 0 and gate.replies == pe.Replies.LIKELY_FIRST
+    assert gate.command_visits == 8 and gate.replies == pe.Replies.LIKELY_FIRST
+    assert gate.transpositions
+    # the fog schedule by default, by training step; a share fixes it
+    assert args.fog_share is None and args.self_play == "latest" and args.value_lambda == 1.0
+    assert parser().parse_args(["--dir", "x", "--fog-share", "1"]).fog_share == 1.0
     turns = search_config(parser().parse_args(["--dir", str(tmp_path), "--turn-search", "0",
                                                "--evaluations", "100"]))
     assert turns.turn_search and turns.command_visits == 0 and turns.horizon == 3
@@ -533,7 +540,8 @@ def test_a_gate_against_several_bests_plays_each_and_judges_the_total(tmp_path):
     gate = EvaluationThread(
         args, enc, torch.device("cpu"), threading.Lock(), {"model": nets[10], "steps": 10},
         str(tmp_path / "best.pt"), on_new_best=lambda w, s: promoted.append(s),
-        fog_share=lambda: 1.0, on_gate=verdicts.append, on_games=trained.extend)
+        fog_share=lambda: 1.0, on_gate=verdicts.append, on_games=trained.extend,
+        fog_state=lambda: {"start_step": 0, "paused_steps": 0, "failures": 0, "last_step": 12})
     gate._run_gate(nets[12], 12)
     entries = [json.loads(l) for l in (tmp_path / "log.txt").read_text().splitlines()]
     parts = [e for e in entries if e["event"] == "gate match"]
@@ -547,6 +555,10 @@ def test_a_gate_against_several_bests_plays_each_and_judges_the_total(tmp_path):
     # else the best's in the games against it
     passed = final["verdict"] == "pass"
     assert len(trained) == (8 if passed else 4)
+    if passed:
+        # a promoted network keeps the fog schedule's state with it, for --init
+        saved = torch.load(tmp_path / "best.pt")
+        assert saved["steps"] == 12 and saved["fog_schedule"]["last_step"] == 12
     for r in trained:
         side = 0 if passed else 1
         seat = 0 if r.seat_zero_side == side else 1
@@ -628,7 +640,8 @@ def test_self_play_runs_in_a_worker_and_its_games_reach_the_buffer(tmp_path, pro
         "--inference-dtype", "float32", "--parallel", "2", "--simulations", "4",
         "--quick-simulations", "2", "--max-turns", "3", "--pool-share", "0",
         "--handicap-share", "0", "--holdout-every", "2", "--session-threads", "1",
-        "--turn-search", "off", "--self-play-process" if process else "--no-self-play-process"])
+        "--turn-search", "off", "--self-play", "best",
+        "--self-play-process" if process else "--no-self-play-process"])
     enc = pe.Encoding()
     net = sn.Network(enc, channels=16, blocks=1)
     torch.save({"model": net.state_dict(), "steps": 7}, tmp_path / "best.pt")
@@ -762,3 +775,35 @@ def test_paired_margin_counts_each_map_pair_once():
     together = [g for s in range(50) for g in pair(s, s % 2 == 0, s % 2 == 0)]
     independent = 1.96 * math.sqrt(0.25 / 100)
     assert paired_margin(together) > independent
+
+
+def test_the_schedules_go_by_the_networks_own_training_step(tmp_path):
+    from stocknavalon.fog import FogSchedule
+    from stocknavalon.run import parser, run_learning_rate, starting_fog
+    args = parser().parse_args(["--dir", str(tmp_path)])
+    # the learning rate: a network past the decay sits at the floor, a fresh
+    # optimizer warming up to it
+    assert run_learning_rate(args, 0, None) == pytest.approx(args.lr)
+    assert run_learning_rate(args, 320_000, None) == pytest.approx(args.lr_floor)
+    assert run_learning_rate(args, 320_000, 0) < args.lr_floor / 100
+    ramped = FogSchedule(start_step=10_000).state()
+    # a new run: the schedule from the start
+    fog, finished = starting_fog(args, {}, 0, resumed=False)
+    assert fog.share(0) == 0 and not finished
+    # resuming: the checkpoint's; a checkpoint of a run with fixed full fog
+    # whose schedule never started counts as ramped
+    fog, _ = starting_fog(args, {"fog_schedule": ramped}, 20_000, resumed=True)
+    assert fog.start_step == 10_000
+    unstarted = FogSchedule().state()
+    fog, finished = starting_fog(args, {"fog_schedule": unstarted, "config": {"fog_share": 1.0}},
+                                 340_000, resumed=True)
+    assert finished and fog.share(340_000) == 1.0
+    # --init from a network file: its own schedule, or from an older file
+    # (none kept) taken as ramped; --start-step 0 starts over
+    fog, _ = starting_fog(args, {"fog_schedule": ramped, "steps": 320_000}, 320_000, False)
+    assert fog.start_step == 10_000
+    fog, finished = starting_fog(args, {"steps": 320_000}, 320_000, resumed=False)
+    assert finished and fog.share(320_000) == 1.0
+    over = parser().parse_args(["--dir", str(tmp_path), "--start-step", "0"])
+    fog, finished = starting_fog(over, {"fog_schedule": ramped, "steps": 320_000}, 0, False)
+    assert fog.start_step is None and not finished

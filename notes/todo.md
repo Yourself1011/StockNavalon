@@ -11,8 +11,8 @@ Training from the ninth run's best (320,000) stopped improving: every run from i
   - [x] `pe.search_positions`: repeats per search measured
   - [ ] measured as in section 11: repeats with it on, depth and turns reached (`searches.py`, on against off), then the scaling matches (256 and 1,024 against 64)
   - [ ] if more budget then buys strength: a controlled run from 320,000 with it in self-play
-- [ ] **Self-play's search back to command search:** `run.py`'s default is still `--turn-search 0 --replies likely`, which hurt as self-play's target (only command search's first gate improved on 320,000)
-- [ ] **The value target:** λ 0.95 (23%) and λ 1 (36%) both lost to 320,000, both with turn search in self-play; retest with command search, and keep tracking a captured village's value (`stocknavalon.diagnose`)
+- [x] **The run's defaults (2026-11-29), from `runs/followlatest`, the first run to improve on 320,000 for long** (gates 340,000 to 348,000 passed 58–46, 63–43, 64–40): `--turn-search 8 --replies likely --transpositions on --evaluations 128 --self-play latest --value-lambda 1 --crazy-games 32`, with the learning rate at 5e-5 and full fog (now where the step-based schedules put a trained network). Turn search 0 had hurt as self-play's target; 8 with transpositions, after the rebuild, didn't
+- [ ] **Which of them did it:** the self-play network (latest), turn search 8 with transpositions, λ 1: controlled runs from 320,000, one change each; and keep tracking a captured village's value (`stocknavalon.diagnose`)
 - [ ] **Self-play speed** (data is the bottleneck, notes/runs.md "Network size"): self-play's time is CPU 40%, GPU 47%, waiting for the GPU lock 13%. The CPU side is profiled (`profile.h`; left: new nodes ~30%, mostly the game copy; encoding ~24%; tree reuse ~150 µs a call)
   - [ ] a third self-play session, or fetching results without waiting, so the GPU is never idle while a batch is prepared
   - [ ] a small, cheap network for quick searches (half the decisions, never recorded), the main network for full ones

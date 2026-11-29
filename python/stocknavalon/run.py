@@ -315,6 +315,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--warmup-steps", type=int, default=500,
                    help="training steps allowed at a new run's start, on the "
                         "bootstrap buffer, before new games come in")
+    p.add_argument("--start-step", type=int, default=None,
+                   help="with --init (or a run with best.pt but no checkpoint), the "
+                        "training step count to start from, which the learning rate, city "
+                        "term and fog schedules go by: by default the network's own; 0 "
+                        "starts them all over, as a new run")
     p.add_argument("--init", default=None,
                    help="a new run's starting weights (a checkpoint or snapshot "
                         ".pt): no score-evaluator bootstrap, the network plays "
@@ -359,7 +364,9 @@ def parser() -> argparse.ArgumentParser:
                         "--lr-warmup-steps while the optimizer is fresh, then "
                         "cosine down to --lr-floor over --lr-decay-steps of the "
                         "run, then held")
-    p.add_argument("--lr-floor", type=float, default=2.5e-5)
+    p.add_argument("--lr-floor", type=float, default=5e-5,
+                   help="where the learning rate settles after --lr-decay-steps "
+                        "(a trained network's rate)")
     p.add_argument("--lr-decay-steps", type=int, default=100_000)
     p.add_argument("--lr-warmup-steps", type=int, default=1000)
     p.add_argument("--city-weight", type=float, default=0.3,
@@ -383,7 +390,7 @@ def parser() -> argparse.ArgumentParser:
                         "search value; the rest is the result. Off: the value "
                         "is the result alone, and the search's values train "
                         "the short-term value heads instead")
-    p.add_argument("--value-lambda", type=float, default=0.95,
+    p.add_argument("--value-lambda", type=float, default=1.0,
                    help="the value target as a lambda-return: each later turn of "
                         "the player's blends in its search value, ending in the "
                         "result, over roughly 1 / (1 - lambda) turns (0.9: ten), so "
@@ -412,7 +419,8 @@ def parser() -> argparse.ArgumentParser:
                         "doesn't share the interpreter lock or the cores with training; "
                         "else a thread of the run")
     # self-play's full searches; gates and anchors the same, at --eval-simulations
-    add_search_arguments(p, simulations=64, samples=1, turn_search=["0"], replies=["likely"])
+    add_search_arguments(p, simulations=64, samples=1, turn_search=["8"], replies=["likely"],
+                         transpositions=["on"], evaluations=128)
     p.add_argument("--handicap-share", type=float, default=0.2,
                    help="share of self-play games where one side, at random, "
                         "gets an edge, so the bot learns to fight from behind; "
@@ -459,10 +467,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--quick-simulations", type=int, default=16)
     p.add_argument("--max-turns", type=int, default=150,
                    help="games stop here at the latest (truncated, not drawn)")
-    p.add_argument("--fog-share", type=float, default=None,
-                   help="a fixed share of self-play and gate games played with "
-                        "fog, the rest with full information; by default the "
-                        "fog schedule decides. Anchor matches always have fog")
+    p.add_argument("--fog-share", type=lambda v: None if v == "schedule" else float(v),
+                   default=None, metavar="SHARE|schedule",
+                   help="a fixed share of self-play and gate games played with fog, the "
+                        "rest with full information; by default (schedule) the fog "
+                        "schedule decides, by training step. Anchor matches always have fog")
     p.add_argument("--inference-dtype", choices=sorted(DTYPES), default="float16",
                    help="the precision self-play and matches run the network in "
                         "(training stays float32); measure.py compares them")
@@ -492,7 +501,7 @@ def parser() -> argparse.ArgumentParser:
                    help="once 90%% of a match's games are done the rest get 50 "
                         "more moves; past this many minutes they end at once "
                         "(scored by the lead)")
-    p.add_argument("--crazy-games", type=int, default=0,
+    p.add_argument("--crazy-games", type=int, default=32,
                    help="anchors also play this many games against the real game's "
                         "Crazy bot (stocknavalon.crazy; needs the oracle built and "
                         "the game set up, docs/oracle.md), checking the rules as they "
@@ -514,7 +523,7 @@ def parser() -> argparse.ArgumentParser:
                         "of training, for the held-out loss")
     p.add_argument("--minutes", type=float, default=float("inf"),
                    help="stop after this long")
-    p.add_argument("--self-play", choices=["best", "latest"], default="best",
+    p.add_argument("--self-play", choices=["best", "latest"], default="latest",
                    help="the network self-play plays: the best (gates promote it), or "
                         "the training network's average, refreshed every "
                         "--self-play-refresh steps whatever the gates say, as AlphaZero "
@@ -559,6 +568,26 @@ def run_city_weight(args: argparse.Namespace, steps: int) -> float:
     return args.city_weight * max(0.0, 1 - steps / args.city_fade_steps)
 
 
+def starting_fog(args: argparse.Namespace, state: dict, steps: int,
+                 resumed: bool) -> tuple[FogSchedule, bool]:
+    """The fog schedule a run starts with, by training step: the checkpoint's
+    when resuming, else the network file's (--init), unless --start-step
+    starts it over. A network trained with all fog whose schedule wasn't
+    kept (a file from before it was, or a run that fixed the share) is taken
+    as past its ramp. Returns the schedule, and whether it was taken so."""
+    fog = FogSchedule(trigger=args.fog_trigger, ramp_steps=args.fog_ramp_steps,
+                      brake_failures=args.fog_brake)
+    if "fog_schedule" in state and (resumed or args.start_step is None):
+        fog.restore(state["fog_schedule"])
+    trained_with_fog = (state.get("config", {}).get("fog_share") == 1.0
+                        or (not resumed and "fog_schedule" not in state and steps > 0
+                            and args.start_step is None))
+    finished = fog.start_step is None and trained_with_fog
+    if finished:
+        fog.finish(steps)
+    return fog, finished
+
+
 def code_version() -> str | None:
     """The git commit the code is at, with "+changes" if the working tree
     differs from it; None outside a git checkout."""
@@ -598,6 +627,8 @@ def main():
     model = trainer.model
     iteration = 0
     initialized = False
+    # what the run starts from: a checkpoint, a network file, or nothing
+    state: dict = {}
     if os.path.exists(checkpoint_path):
         state = torch.load(checkpoint_path, map_location=device)
         broken = not (finite_weights(state["model"]) and finite_weights(state.get("ema", {})))
@@ -633,29 +664,28 @@ def main():
         state = torch.load(source, map_location=device)
         load_weights(model, state["model"])
         trainer.ema.load_state_dict(model.state_dict())
-        trainer.steps = state.get("steps", 0)
+        # the network's own step count, so the schedules go on from where it
+        # was trained to; --start-step sets it (0: as a new run)
+        trainer.steps = state.get("steps", 0) if args.start_step is None else args.start_step
         initialized = True
         if not args.init:
             log(args.dir, {"event": "started from the best network", "steps": trainer.steps,
                            "reason": "no checkpoint"})
 
-    # The city term fades with this run's training steps alone: nothing it
-    # affects can bring it back, so it can't loop
-    run_start = (state.get("run_start_steps", trainer.steps)
-                 if os.path.exists(checkpoint_path) else trainer.steps)
-
+    # The schedules (learning rate, city term, fog) go by the training step,
+    # the network's own count: a network trained 300,000 steps is past their
+    # start wherever it trains next, unless --start-step sets the count anew.
     def learning_rate() -> float:
-        return run_learning_rate(args, trainer.steps - run_start, trainer.fresh_steps)
+        return run_learning_rate(args, trainer.steps, trainer.fresh_steps)
 
     def city_weight() -> float:
-        return run_city_weight(args, trainer.steps - run_start)
+        return run_city_weight(args, trainer.steps)
 
-    # how much fog: fixed, or the schedule, which the checkpoint remembers
-    fog = FogSchedule(trigger=args.fog_trigger, ramp_steps=args.fog_ramp_steps,
-                      brake_failures=args.fog_brake)
-    if os.path.exists(checkpoint_path) and "fog_schedule" in state:
-        for key in ("start_step", "paused_steps", "failures", "last_step"):
-            setattr(fog, key, state["fog_schedule"][key])
+    # how much fog: fixed, or the schedule, kept with the checkpoint and with
+    # each network file
+    fog, finished = starting_fog(args, state, trainer.steps, os.path.exists(checkpoint_path))
+    if finished:
+        log(args.dir, {"event": "fog schedule taken as finished", "steps": trainer.steps})
 
     fog_braking = False
 
@@ -670,7 +700,7 @@ def main():
     else:
         best = {"model": {k: v.detach().to("cpu", copy=True)
                           for k, v in trainer.ema.state_dict().items()},
-                "steps": trainer.steps}
+                "steps": trainer.steps, "fog_schedule": fog.state()}
         torch.save(best, best_path)
 
     buffer = pe.ReplayBuffer(args.buffer)
@@ -760,7 +790,8 @@ def main():
             weights = {k: v.detach().to("cpu", copy=True)
                        for k, v in trainer.ema.state_dict().items()}
         path = os.path.join(args.dir, worker.SELF_PLAY_FILE)
-        torch.save({"model": weights, "steps": trainer.steps}, path + ".tmp")
+        torch.save({"model": weights, "steps": trainer.steps, "fog_schedule": fog.state()},
+                   path + ".tmp")
         os.replace(path + ".tmp", path)
         log(args.dir, {"event": "self-play network", "steps": trainer.steps})
 
@@ -778,7 +809,7 @@ def main():
                                  # new best changes only what's reported
                                  on_new_best=player.note_best if latest else player.publish,
                                  fog_share=fog_share, on_gate=fog.gate,
-                                 on_games=player.add_games)
+                                 on_games=player.add_games, fog_state=fog.state)
     last_refresh = trainer.steps
     evaluator.start()
     # Anchor matches by training progress: every eval-steps since the last,
@@ -796,7 +827,7 @@ def main():
         compact(holdout, holdout_path)
         torch.save({"model": model.state_dict(), "ema": trainer.ema.state_dict(),
                     "optimizer": trainer.optimizer.state_dict(),
-                    "fog_schedule": fog.state(), "run_start_steps": run_start,
+                    "fog_schedule": fog.state(),
                     "steps": trainer.steps, "iteration": iteration,
                     "config": vars(args)}, checkpoint_path)
 
@@ -1191,12 +1222,14 @@ class EvaluationThread(threading.Thread):
       checkpoints/, so later matches have earlier ones to play."""
 
     def __init__(self, args, encoding, device, gpu_lock, best, best_path, on_new_best,
-                 fog_share, on_gate, on_games):
+                 fog_share, on_gate, on_games, fog_state):
         super().__init__(daemon=True)
         self.args, self.encoding, self.device, self.gpu_lock = args, encoding, device, gpu_lock
         self.best, self.best_path, self.on_new_best = best, best_path, on_new_best
         # gates play with the current fog share, and report to the schedule
         self.fog_share, self.on_gate = fog_share, on_gate
+        # the fog schedule's state, kept with each network it saves
+        self.fog_state = fog_state
         # some of a gate's games go to training (its compute isn't all lost),
         # thinned to self-play's density
         self.on_games = on_games
@@ -1341,7 +1374,7 @@ class EvaluationThread(threading.Thread):
                             "verdict": verdict, **result})
         self.gates_done += 1
         if verdict == "pass" and self.args.promote:
-            self.best = {"model": weights, "steps": steps}
+            self.best = {"model": weights, "steps": steps, "fog_schedule": self.fog_state()}
             torch.save(self.best, self.best_path + ".tmp")
             os.replace(self.best_path + ".tmp", self.best_path)
             # kept for the opponent pool (apart from the anchors' snapshots,

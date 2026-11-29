@@ -19,7 +19,9 @@ BACKUPS = {"mean": pe.Backup.MEAN, "pbar": pe.Backup.PBAR,
 def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
                          samples: int, gumbel: bool = True, score_utility: float = 0.05,
                          win_sooner: float = 0.05, turn_search: list[str] | None = None,
-                         replies: list[str] | None = None) -> None:
+                         replies: list[str] | None = None,
+                         transpositions: list[str] | None = None,
+                         evaluations: int | None = None) -> None:
     """The search flags, with these defaults (the rest are SearchConfig's)."""
     defaults = pe.SearchConfig()
     g = parser.add_argument_group("search")
@@ -58,11 +60,11 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
                         "simulations, or weighted by the regularized policy everywhere or "
                         "where the opponent is to move (search.h, SearchConfig::backup). "
                         "One per side, as --turn-search")
-    g.add_argument("--transpositions", nargs="+", default=None, choices=["on", "off"],
+    g.add_argument("--transpositions", nargs="+", default=transpositions, choices=["on", "off"],
                    help="one node per position, whichever order of commands reached it "
                         "(SearchConfig::transpositions; with turn search too). One per "
                         "side, as --turn-search")
-    g.add_argument("--evaluations", type=int, default=None,
+    g.add_argument("--evaluations", type=int, default=evaluations,
                    help="the budget per determinized game in network evaluations "
                         "instead of --simulations (a sampled turn costs one per "
                         "command), for searches at equal cost")

@@ -64,10 +64,10 @@ def main():
     parser = argparse.ArgumentParser(
         description="Play against a trained network; other arguments go to the CLI.")
     parser.add_argument("checkpoint", help="a run directory or a .pt file")
-    # the run's search (run.py's defaults): turn search 0, the most likely
-    # replies first
-    add_search_arguments(parser, simulations=200, samples=4, turn_search=["0"],
-                         replies=["likely"])
+    # the run's search (run.py's defaults): turn search 8, the most likely
+    # command first, transpositions
+    add_search_arguments(parser, simulations=200, samples=4, turn_search=["8"],
+                         replies=["likely"], transpositions=["on"])
     parser.add_argument("--explain", action="store_true",
                         help="after each bot turn, list its decisions: the command "
                              "played and the search's leading moves, with their "

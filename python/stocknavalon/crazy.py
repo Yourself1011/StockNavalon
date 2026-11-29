@@ -470,8 +470,8 @@ def main():
                         default=True)
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--blocks", type=int, default=6)
-    add_search_arguments(parser, simulations=200, samples=4, turn_search=["0"],
-                         replies=["likely"])
+    add_search_arguments(parser, simulations=200, samples=4, turn_search=["8"],
+                         replies=["likely"], transpositions=["on"])
     args = parser.parse_args()
 
     from .play import load

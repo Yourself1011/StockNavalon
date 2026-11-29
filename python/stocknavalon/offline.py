@@ -89,8 +89,12 @@ def main():
         trainer = make_trainer(args, encoding, device, channels, blocks)
         if args.init:
             # the run's way: the weights, and their average starting from them
-            load_weights(trainer.model, torch.load(args.init, map_location=device)["model"])
+            state = torch.load(args.init, map_location=device)
+            load_weights(trainer.model, state["model"])
             trainer.ema.load_state_dict(trainer.model.state_dict())
+            # the schedules go on from the network's own step, as a run's do
+            trainer.steps = (state.get("steps", 0) if args.start_step is None
+                             else args.start_step)
         buffer = pe.ReplayBuffer(args.buffer)
         buffer.add(games)
         parameters = sum(p.numel() for p in trainer.model.parameters())
