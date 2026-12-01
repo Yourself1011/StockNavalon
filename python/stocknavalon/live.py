@@ -493,7 +493,8 @@ def main():
                         help="the budgets your evaluation's searches go through after each "
                              "command (simulations, or evaluations with --evaluations)")
     # (each decision holds the app until it's searched: about 0.2 s at
-    # --evaluations 128 --samples 1, 1.5 s at 512 and 2, 3 s at 200 and 4)
+    # --evaluations 128 --samples 1, 1.5 s at 512 and 2 or at these defaults,
+    # 3 s at 200 simulations and 4 samples)
     add_search_arguments(parser, simulations=128, samples=2, turn_search=["8"],
                          replies=["likely"])
     args = parser.parse_args()

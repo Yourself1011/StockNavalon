@@ -8,15 +8,29 @@ stockNavalon plays the AI seats of a single-player game in the Steam app on this
 - `src/live/check.py`: checks it all without the app, with the oracle standing in
 - `python/stocknavalon/live.py`: the Python side
 
+## Setup
+
+Needs an Apple Silicon Mac with the Steam install of The Battle of Polytopia, CMake 3.25+, Ninja, a C++20 compiler, [uv](https://docs.astral.sh/uv/), and a trained network: a run directory (`runs/NAME`, from training: README) or a `.pt` file. From the repo's root after cloning:
+
+```bash
+uv venv .venv
+uv pip install --python .venv/bin/python nanobind scikit-build-core pytest
+uv pip install --python .venv/bin/python --no-build-isolation -e ".[train]"
+cmake --preset release
+cmake --build --preset release --target live oracle
+src/oracle/setup.sh                       # pins the game's rules for the oracle (docs/oracle.md)
+```
+
+After a Steam update of the game, run `src/oracle/setup.sh` again. After pulling changes, run the `cmake --build` line and the `-e ".[train]"` install again, then restart the app with `launch.sh` so it loads the new library.
+
 ## Use
 
 ```bash
-cmake --build --preset release --target live oracle
 src/live/launch.sh                        # Steam running; starts the app in the background
-python -m stocknavalon.live runs/followlatest
+.venv/bin/python -m stocknavalon.live runs/NAME
 ```
 
-Then start a single-player game in the app: stockNavalon plays every seat but yours (`--seats TRIBE...` for some only). Without the Python side connected, or once it stops, the app's own AI plays as always. The search flags are the other tools' (`stocknavalon/settings.py`); each decision holds the app until it's searched, so the budget sets the pace (about 0.2 s a command at `--evaluations 128 --samples 1`, 0.7 s at the default 128 simulations and 2 samples, 1.5 s at `--evaluations 512 --samples 2`). The game's difficulty only sets the AI seats' handicap, which the bot plays with (Easy's is 0, against the person's 1).
+Then start a single-player game in the app: stockNavalon plays every seat but yours (`--seats TRIBE...` for some only). Without the Python side connected, or once it stops, the app's own AI plays as always. The search flags are the other tools' (`stocknavalon/settings.py`); each decision holds the app until it's searched, so the budget sets the pace (measured on an M-series Mac: about 0.2 s a command at `--evaluations 128 --samples 1`, 1.5 s at `--evaluations 512 --samples 2` and at the default 128 simulations and 2 samples, whose turn-search simulations cost several evaluations each). The game's difficulty only sets the AI seats' handicap, which the bot plays with (Easy's is 0, against the person's 1).
 
 **`--eval`** shows each side's evaluation under the log, in a block written over itself (`live.Watcher`): yours, on your turns only, from searches on your own fogged view (nothing hidden shows) at each budget of `--eval-steps` (32 to 512 simulations) in turn, updated after each and started again after every command you play, with the network's predicted final score lead (yours less the best opponent's) and turns left and the search's leading moves (share of visits, value); and the AI's, its own search's value at its last move. Nothing is searched during the AI's turns.
 
