@@ -1675,6 +1675,7 @@ void bindEncoding(nb::module_ &m) {
     m.attr("UNLIMITED_HORIZON") = UNLIMITED_HORIZON;
     m.attr("SIDE_TURNS_LEFT") = SideTargets::TURNS_LEFT;
     m.attr("TURNS_LEFT_SCALE") = SideTargets::TURNS_LEFT_SCALE;
+    m.attr("SCORE_SCALE") = SideTargets::SCORE_SCALE;
     m.attr("TURNS_LEFT_CAP") = SideTargets::TURNS_LEFT_CAP;
     m.attr("SIDE_TERRITORY") = SideTargets::TERRITORY;
     m.attr("TERRITORY_CLASSES") = SideTargets::TERRITORY_CLASSES;

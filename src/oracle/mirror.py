@@ -697,7 +697,7 @@ class Lockstep:
 
 
 def play(args, seed, setup=None, choose=random_choice, ai_seats=(), pick=None, tribes=None,
-         max_turns=None, result=None, ai_handicap=True):
+         max_turns=None, result=None, ai_handicap=True, real=None):
     """Plays one game on both engines; `setup(real, game, seat_of)` can change
     the start on both first (scenarios.py), and `choose(rng, legal)` picks each
     command's index in the real legal list. Against the game's own AI: the
@@ -705,10 +705,11 @@ def play(args, seed, setup=None, choose=random_choice, ai_seats=(), pick=None, t
     handicap unless `ai_handicap` is False), and the others by `pick(game)`,
     which returns one of our Commands (the bot's move on our game). Stops at
     the first difference as always, or at `max_turns`; `result`, a dict, gets
-    the winning seat (None for none yet), the turns and the scores."""
+    the winning seat (None for none yet), the turns and the scores. With
+    `real`, a real game to start from (as Lockstep's) instead of a new one."""
     rng = random.Random(seed)
     tribes = tribes or rng.sample(mapstats.TRIBES, 2)
-    step_ = Lockstep(args, seed, tribes, ai_seats, ai_handicap=ai_handicap)
+    step_ = Lockstep(args, seed, tribes, ai_seats, real=real, ai_handicap=ai_handicap)
     game = step_.game
     try:
         if result is not None:

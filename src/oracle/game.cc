@@ -605,6 +605,10 @@ std::string savedState(Object *state) {
            toHex(serializeState(state)) + "\"}";
 }
 
+int commandCount(Object *state) {
+    return static_cast<int>(elements(getField<Object *>(state, "<CommandStack>k__BackingField")).size());
+}
+
 std::string commandsSince(Object *state, int from) {
     int version = stateVersion(state);
     std::vector<void *> stack = elements(getField<Object *>(state, "<CommandStack>k__BackingField"));

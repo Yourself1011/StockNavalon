@@ -9,9 +9,10 @@ side.
 
     python -m stocknavalon.crazy runs/ninth --games 20 --size 11
 
-Seats alternate, tribes are drawn at random, and with --type any (the
-default) the map types take turns by pair of games (both seats on each),
-the results broken down by type. A game still going at
+Games come in pairs, as gates' do: both start from the same real game (map
+and tribes), the network in one seat, then the other (crazy.Starts); tribes
+are drawn at random, and with --type any (the default) the map types take
+turns by pair, the results broken down by type. A game still going at
 --max-turns goes to the side ahead on score. Needs the oracle built
 (cmake --build --preset release) and the game set up (docs/oracle.md).
 """
@@ -216,17 +217,51 @@ def map_type_of(settings: Settings, game: int) -> str:
     return MAP_TYPES[(game // 2) % len(MAP_TYPES)] if settings.type == "any" else settings.type
 
 
+class Starts:
+    """A match's real starts, one a pair of games: the real game's maps
+    can't be made again from a seed, so the first of a pair to get there
+    makes the game and saves it (the oracle's `save`), and both load it, so
+    both play from the same start, caches and all (a loaded game leaves the
+    map's continents empty; Crazy plays the same from it)."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._lock = threading.Lock()
+        self._pairs: dict[int, threading.Lock] = {}
+        self._saved: dict[int, dict] = {}
+
+    def real(self, pair: int, map_type: str, tribes: list[str]) -> "mirror.RealGame":
+        """Pair `pair`'s start, in an oracle of its own."""
+        s = self.settings
+        with self._lock:
+            lock = self._pairs.setdefault(pair, threading.Lock())
+        with lock:
+            if pair not in self._saved:
+                preset = mirror.mapstats.PRESETS.get(map_type, map_type)
+                made = mirror.RealGame(s.oracle, s.build, preset, s.size, tribes,
+                                       keep_handicaps=True)
+                try:
+                    self._saved[pair] = made.ask("save 0")
+                finally:
+                    made.close()
+            saved = self._saved[pair]
+        return mirror.LoadedGame(s.oracle, s.build, saved["version"], saved["state"])
+
+
 def play_game(model: Network, device: torch.device, search: pe.SearchConfig, seed: int,
               seat: int, settings: Settings, network_beliefs: bool = True,
-              gpu_lock=None, map_type: str | None = None, evaluate=None) -> Outcome:
+              gpu_lock=None, map_type: str | None = None, evaluate=None,
+              tribes: list[str] | None = None, start=None) -> Outcome:
     """One game against Crazy, the network in `seat`, on `map_type` (by
     default the settings'); its positions evaluated by `evaluate` (a
-    Batcher's, shared with other games), else on its own."""
+    Batcher's, shared with other games), else on its own. `tribes` by
+    default drawn from the seed; `start(map_type, tribes)`, if given, the
+    real game to start from (Starts.real), else a new one."""
     map_type = map_type or settings.type
     encoding = pe.Encoding()
     evaluate = evaluate or evaluator(model, device, encoding, gpu_lock)
     rng = random.Random(seed)
-    tribes = rng.sample(mirror.mapstats.TRIBES, 2)
+    tribes = tribes or rng.sample(mirror.mapstats.TRIBES, 2)
     moves = [0]
 
     def pick(game: pe.Game) -> pe.Command:
@@ -248,9 +283,11 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
                               steps=100000)
     result: dict = {}
     try:
+        real = start(map_type, tribes) if start is not None else None
         steps, verdict, detail = mirror.play(args, seed, ai_seats=(1 - seat,), pick=pick,
                                              tribes=tribes, max_turns=settings.max_turns,
-                                             result=result, ai_handicap=settings.handicap)
+                                             result=result, ai_handicap=settings.handicap,
+                                             real=real)
     except mirror.OracleFailed as e:
         return Outcome(seed, seat, tribes, map_type, None, False, result.get("turns", 0),
                        f"oracle failed: {e}", failed=True)
@@ -267,15 +304,23 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
 
 
 def game_of_match(model: Network, device: torch.device, search: pe.SearchConfig, seed: int,
-                  g: int, settings: Settings, network_beliefs: bool, batcher: Batcher) -> Outcome:
-    """Game `g` of a match (seed + g, seats alternating, the map types in
-    turn), its positions evaluated through the match's batcher. A bug of ours
+                  g: int, settings: Settings, network_beliefs: bool, batcher: Batcher,
+                  starts: Starts | None = None) -> Outcome:
+    """Game `g` of a match (seed + g), its positions evaluated through the
+    match's batcher. Games go in pairs (g // 2): the same map type and
+    tribes, the network in seat 0 then 1, from the same real start with
+    `starts` (else each its own map). A bug of ours
     in it is kept with its traceback (Outcome.error) and the other games go
     on, their rules differences still counting."""
     batcher.started()
     try:
+        pair = g // 2
+        tribes = random.Random(seed + 2 * pair).sample(mirror.mapstats.TRIBES, 2)
+        start = ((lambda map_type, tribes: starts.real(pair, map_type, tribes))
+                 if starts is not None else None)
         return play_game(model, device, search, seed + g, g % 2, settings, network_beliefs,
-                         map_type=map_type_of(settings, g), evaluate=batcher)
+                         map_type=map_type_of(settings, g), evaluate=batcher,
+                         tribes=tribes, start=start)
     except Exception:
         return Outcome(seed + g, g % 2, [], map_type_of(settings, g), None, False, 0, "error",
                        error=traceback.format_exc())
@@ -287,7 +332,8 @@ def match(model: Network, device: torch.device, search: pe.SearchConfig, games: 
           settings: Settings, seed: int = 0, parallel: int = 4, network_beliefs: bool = True,
           gpu_lock=None, progress=None, progress_seconds: float = 30.0,
           max_minutes: float | None = None) -> dict:
-    """`games` games against Crazy (seats alternating), `parallel` at a
+    """`games` games against Crazy (in pairs from the same start, the
+    network in each seat: game_of_match), `parallel` at a
     time, each with its own oracle. `progress`, if given, is called every
     `progress_seconds` with the games so far (as evaluate.match's progress:
     games, of, win_rate, seconds). Past `max_minutes` no more games start;
@@ -302,10 +348,11 @@ def match(model: Network, device: torch.device, search: pe.SearchConfig, games: 
     outcomes: list[Outcome] = []
     not_started = 0
     batcher = Batcher(evaluator(model, device, pe.Encoding(), gpu_lock))
+    starts = Starts(settings)
 
     with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
         pending = {pool.submit(game_of_match, model, device, search, seed, g, settings,
-                               network_beliefs, batcher) for g in range(games)}
+                               network_beliefs, batcher, starts) for g in range(games)}
         while pending:
             done, pending = wait(pending, timeout=5, return_when=FIRST_COMPLETED)
             outcomes.extend(f.result() for f in done)
@@ -487,10 +534,11 @@ def main():
     start = time.time()
 
     batcher = Batcher(evaluator(model, device, pe.Encoding()))
+    starts = Starts(settings)
 
     def one(g: int) -> tuple[int, Outcome]:
         return g, game_of_match(model, device, search, args.seed, g, settings,
-                                args.network_beliefs, batcher)
+                                args.network_beliefs, batcher, starts)
 
     with ThreadPoolExecutor(max_workers=max(1, args.parallel)) as pool:
         done = [pool.submit(one, g) for g in range(args.games)]

@@ -7,6 +7,9 @@
 // game in the oracle's terms (version, initial, commands, state, legal) before it
 // answers: play the k-th legal command, or pass (the app's own AI decides).
 // With nobody connected, or on any error, the app's AI plays as always.
+// Every command executed on the app's game (ActionManager.ExecuteCommand),
+// anyone's, is also sent as an event, answered by nothing, so the game can be
+// followed between decisions.
 //
 // Everything about the game runs on the app's main thread, inside the hooked
 // call; only the socket's accept loop has a thread of its own.
@@ -32,6 +35,7 @@
 #include <string>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <mutex>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -120,6 +124,9 @@ bool readLine(int fd, std::string &line) {
 }
 
 bool writeLine(int fd, const std::string &text) {
+    // (events and decisions are both the main thread's, but in case)
+    static std::mutex writing;
+    std::lock_guard<std::mutex> lock(writing);
     std::string line = text + "\n";
     std::size_t done = 0;
     while (done < line.size()) {
@@ -330,6 +337,53 @@ bool trigger(Object *state, Object **command, const Method *method) {
     return originalTrigger(state, command, method);
 }
 
+using ExecuteFn = bool (*)(Object *, Object *, Object **, const Method *);
+ExecuteFn originalExecute = nullptr;
+// the app's game's starting state last sent (a new one starts a new game)
+Object *sentInitial = nullptr;
+
+// The app's own game (GameManager.GameState), or null: in the oracle, which
+// stands in for the app in check.py, there's none
+Object *appGame() {
+    try {
+        return callStatic("PolytopiaAssembly.dll", "GameManager", "get_GameState");
+    } catch (const std::exception &) {
+        return nullptr;
+    }
+}
+
+bool execute(Object *manager, Object *command, Object **error, const Method *method) {
+    bool done = originalExecute(manager, command, error, method);
+    int fd = client.load();
+    if (!done || fd < 0) {
+        return done;
+    }
+    gc_disable();
+    try {
+        Object *state = member(manager, "gameState");
+        Object *app = appGame();
+        // only the app's game: not a copy a feature plays on
+        if (state != nullptr && (app == nullptr || app == state)) {
+            // the command just played, with how many there are now
+            std::string event = "{\"event\":\"command\",\"local\":" + std::to_string(localPlayer()) +
+                                ",\"since\":" + oracle::commandsSince(state, oracle::commandCount(state) - 1);
+            Object *session = app ? callStatic("PolytopiaAssembly.dll", "GameManager", "get_Client") : nullptr;
+            Object *initial = session ? member(session, "initialGameState") : nullptr;
+            if (initial != nullptr && initial != sentInitial) {
+                event += ",\"initial\":" + oracle::savedState(initial);
+                sentInitial = initial;
+            }
+            if (!writeLine(fd, event + "}")) {
+                drop(fd);
+            }
+        }
+    } catch (const std::exception &e) {
+        say("command not sent: %s", e.what());
+    }
+    gc_enable();
+    return done;
+}
+
 void *methodPointer(const char *assembly, const char *klass, const char *method, int params) {
     const Method *m = findMethod(findClass(image(assembly), "", klass), method, params);
     // a MethodInfo starts with its compiled code's address
@@ -364,7 +418,9 @@ void afterInit() {
         for (Target t : {Target{"AI", "GetMove", 3, reinterpret_cast<void *>(&getMove),
                                 reinterpret_cast<void **>(&originalGetMove)},
                          Target{"CommandTriggerUtils", "TryGetTriggerCommand", 2,
-                                reinterpret_cast<void *>(&trigger), reinterpret_cast<void **>(&originalTrigger)}}) {
+                                reinterpret_cast<void *>(&trigger), reinterpret_cast<void **>(&originalTrigger)},
+                         Target{"ActionManager", "ExecuteCommand", 2, reinterpret_cast<void *>(&execute),
+                                reinterpret_cast<void **>(&originalExecute)}}) {
             void *code = methodPointer("GameLogicAssembly.dll", t.klass, t.method, t.params);
             std::string why = live::hook(code, t.replacement, t.original);
             if (!why.empty()) {

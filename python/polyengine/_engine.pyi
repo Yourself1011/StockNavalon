@@ -1791,6 +1791,8 @@ SIDE_TURNS_LEFT: int = 7
 
 TURNS_LEFT_SCALE: float = 50.0
 
+SCORE_SCALE: float = 500.0
+
 TURNS_LEFT_CAP: float = 100.0
 
 SIDE_TERRITORY: int = 8

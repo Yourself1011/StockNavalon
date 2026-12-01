@@ -8,16 +8,23 @@ nature's) are passed back to the app.
     python -m stocknavalon.live runs/followlatest
 
 Start it before or after the app; while it isn't connected the app's own AI
-plays. Ctrl-C hands the seats back to the app's AI.
+plays. Ctrl-C hands the seats back to the app's AI. With --eval, each side's
+evaluation is shown under the log, written over itself (Watcher): yours from
+a short search on what you can see, refined step by step on your turns (not
+during the AI's), and the AI's from its own last search.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import queue
+import shutil
 import socket
 import sys
+import threading
 import time
 
 import torch
@@ -25,8 +32,9 @@ import torch
 import polyengine as pe
 
 from . import crazy
-from .model import pick_device
-from .settings import add_search_arguments, side_searches
+from .model import as_input, pick_device
+from .settings import add_search_arguments, modified, side_searches
+from .valuesource import search_value
 
 sys.path.insert(0, os.path.join(crazy.ROOT, "src", "oracle"))
 import mapstats  # noqa: E402
@@ -36,8 +44,10 @@ SOCKET = "/tmp/stocknavalon-live.sock"
 
 
 class App:
-    """The app's side of the socket: its decisions, and its answers to
-    requests in the oracle's terms (initial, commands, state, legal)."""
+    """The app's side of the socket: its decisions and events (the commands
+    it executes), in order, and its answers to requests in the oracle's terms
+    (initial, commands, state, legal). A thread reads everything as it comes,
+    so the app never waits on a full socket."""
 
     def __init__(self, path: str = SOCKET, wait: bool = True):
         while True:
@@ -51,19 +61,33 @@ class App:
                     raise
                 time.sleep(1)
         self.file = self.sock.makefile("rw", buffering=1, encoding="utf-8", newline="\n")
+        # decisions and events; and the answers to requests
+        self.inbox: queue.Queue = queue.Queue()
+        self.replies: queue.Queue = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
 
-    def decision(self) -> dict | None:
-        """The next decision the app's AI asks for; None once it's gone."""
-        line = self.file.readline()
-        return json.loads(line) if line else None
+    def _read(self):
+        try:
+            for line in self.file:
+                message = json.loads(line)
+                told = isinstance(message, dict) and ("decide" in message or "event" in message)
+                (self.inbox if told else self.replies).put(message)
+        except (OSError, ValueError):
+            pass
+        self.inbox.put(None)
+        self.replies.put(None)
+
+    def next(self, timeout: float | None = None) -> dict | None:
+        """The next decision or event; None once the app's gone. With a
+        timeout, queue.Empty if nothing came."""
+        return self.inbox.get(timeout=timeout)
 
     def ask(self, request: str):
         self.file.write(request + "\n")
         self.file.flush()
-        line = self.file.readline()
-        if not line:
+        reply = self.replies.get(timeout=300)
+        if reply is None:
             raise ConnectionError("the app went away")
-        reply = json.loads(line)
         if isinstance(reply, dict) and "error" in reply:
             raise RuntimeError(f"the app couldn't answer {request.split()[0]}: {reply['error']}")
         return reply
@@ -162,24 +186,57 @@ def same_command(a: dict, b: dict) -> bool:
 
 class Player:
     """Answers the app's decisions: the seats it plays searched on our game,
-    the others passed back."""
+    the others passed back. Follows the app's events between them, and with
+    a Watcher, shows the evaluations."""
 
-    def __init__(self, app: App, pick, seats: set[str] | None, oracle: str, build: str, log=print):
+    def __init__(self, app: App, pick, seats: set[str] | None, oracle: str, build: str, log=print,
+                 watcher: Watcher | None = None):
         self.app, self.pick, self.seats = app, pick, seats
         self.oracle, self.build, self.log = oracle, build, log
+        self.watcher = watcher
         self.session: Session | None = None
         # set once following the game failed: the app's AI plays it out
         self.given_up = False
+        # the person's player id, as the app last said (-1: none)
+        self.local = -1
+        # the AI's own view: per seat, its value at its last move, and the turn
+        self.ai_values: dict[int, tuple[float, int]] = {}
 
     def plays(self, decision: dict) -> bool:
-        player = decision["player"]
-        if player in (mirror.NATURE, decision.get("local")):
+        return self.plays_id(decision["player"], decision.get("local"))
+
+    def plays_id(self, player: int, local) -> bool:
+        if player in (mirror.NATURE, local):
             return False
         if self.seats is None:
             return True
         state = self.session.real.state() if self.session else self.app.ask("state")
         tribe = next((p["tribe"].lower() for p in state["PlayerStates"] if p["Id"] == player), None)
         return tribe in self.seats
+
+    def on_event(self, event: dict):
+        """A command the app executed: followed at once if it's the next one
+        (a copy's, or one already followed, is left; a gap waits for the next
+        decision's catch_up). With the game's starting state, a new game."""
+        self.local = event.get("local", self.local)
+        try:
+            initial = event.get("initial")
+            if initial is not None and (self.session is None or initial["state"] != self.session.initial):
+                if self.session is not None:
+                    self.session.real.close()
+                self.session = Session(initial, self.oracle, self.build, self.log)
+                self.given_up = False
+                self.ai_values.clear()
+            since = event["since"]
+            if self.session is None or self.given_up or since["count"] != self.session.done + 1:
+                return
+            self.session.follow(since["commands"])
+        except (mirror.Difference, RuntimeError, ValueError) as e:
+            if not self.given_up:
+                self.log(f"can't follow the game ({e}): the app's AI plays this game")
+                self.given_up = True
+        if self.watcher is not None:
+            self.watcher.moved()
 
     def catch_up(self):
         initial = self.app.ask("initial")
@@ -219,6 +276,8 @@ class Player:
             self.app.answer("pass")
             return
         command = self.pick(game)
+        if getattr(self.pick, "last_value", None) is not None:
+            self.ai_values[decision["player"]] = (self.pick.last_value, game.turn)
         k = session.lockstep.find(game, legal, command)
         live = self.app.ask("legal")
         if len(live) != len(legal) or not same_command(live[k], legal[k]):
@@ -232,10 +291,36 @@ class Player:
         self.log(f"turn {game.turn}: {game.describe(command)}")
         self.app.answer(f"play {k}")
 
+    def yours(self) -> bool:
+        """Whether it's the person's turn in the game followed (the time to
+        evaluate: never during the AI's)."""
+        s = self.session
+        if s is None or s.lockstep is None or s.over or self.given_up:
+            return False
+        seat = s.lockstep.seat_of.get(self.local)
+        return seat is not None and s.game.current_player == seat
+
     def run(self):
-        while (decision := self.app.decision()) is not None:
+        while True:
             try:
-                self.handle(decision)
+                idle = self.watcher is not None and self.yours() and self.watcher.wants_time()
+                message = self.app.next(timeout=0 if idle else None)
+            except queue.Empty:
+                try:
+                    self.watcher.step(self)
+                except Exception as e:
+                    # the evaluation is a nicety: this position goes without
+                    self.log(f"evaluation failed: {e!r}")
+                    self.watcher.next = len(self.watcher.steps)
+                continue
+            if message is None:
+                break
+            if "event" in message:
+                self.on_event(message)
+                continue
+            self.local = message.get("local", self.local)
+            try:
+                self.handle(message)
             except ConnectionError:
                 raise
             except Exception:
@@ -248,7 +333,8 @@ class Player:
 
 def searcher(model, device, search: pe.SearchConfig, network_beliefs: bool = True):
     """pick(game): the search's move on our game, a legal one (as the Crazy
-    matches pick, crazy.play_game)."""
+    matches pick, crazy.play_game); pick.last_value its value of the
+    position, for the player to move."""
     encoding = pe.Encoding()
     evaluate = crazy.evaluator(model, device, encoding)
     moves = [0]
@@ -257,13 +343,136 @@ def searcher(model, device, search: pe.SearchConfig, network_beliefs: bool = Tru
         found = pe.search(game, encoding, evaluate, search, network_beliefs=network_beliefs,
                           seed=moves[0])
         moves[0] += 1
+        pick.last_value = search_value(found)
         commands, visits, chosen = found[0], found[1], found[4]
         legal = {mirror.command_key(c) for c in game.legal_commands()}
         order = sorted(range(len(commands)), key=lambda i: (i != chosen, -visits[i]))
         return next((commands[i] for i in order if mirror.command_key(commands[i]) in legal),
                     game.legal_commands()[0])
 
+    pick.last_value = 0.0
     return pick
+
+
+class Display:
+    """The terminal: log lines, and under them a block written over itself
+    (ANSI). Without a terminal, the block is only printed when final."""
+
+    def __init__(self, stream=sys.stdout):
+        self.stream = stream
+        self.tty = stream.isatty()
+        self.block: list[str] = []
+        self.height = 0
+
+    def _clear(self):
+        if self.height:
+            # up to the block's first line, and everything below cleared
+            self.stream.write(f"\x1b[{self.height}F\x1b[J")
+            self.height = 0
+
+    def _draw(self):
+        for line in self.block:
+            self.stream.write(line + "\n")
+        self.height = len(self.block)
+
+    def log(self, text: str):
+        if not self.tty:
+            print(text, file=self.stream, flush=True)
+            return
+        self._clear()
+        self.stream.write(text + "\n")
+        self._draw()
+        self.stream.flush()
+
+    def show(self, lines: list[str], final: bool = True):
+        if not self.tty:
+            if final:
+                print("\n".join(lines), file=self.stream, flush=True)
+            return
+        self._clear()
+        # a wrapped line would throw the redraw off by a line
+        width = max(20, shutil.get_terminal_size().columns - 1)
+        self.block = [line[:width] for line in lines]
+        self._draw()
+        self.stream.flush()
+
+
+def bar(p: float, width: int = 20) -> str:
+    filled = max(0, min(width, round(p * width)))
+    return "█" * filled + "░" * (width - filled)
+
+
+class Watcher:
+    """Each side's evaluation, shown under the log (Display): yours, on your
+    turns, from searches on what you can see (your fogged view, so nothing
+    hidden shows), at each budget of `steps` in turn, the display updated
+    after each and started again after every command; the network's
+    predicted final score lead and turns left with it, and the search's
+    leading moves. The AI's from its own search at its last move. Nothing is
+    searched during the AI's turns."""
+
+    def __init__(self, model, device, search: pe.SearchConfig, steps: list[int], display: Display,
+                 network_beliefs: bool = True, shown: int = 3):
+        self.model, self.device = model, device
+        self.searches = [modified(search, simulations=n) for n in steps]
+        self.steps = steps
+        self.display = display
+        self.network_beliefs, self.shown = network_beliefs, shown
+        self.encoding = pe.Encoding()
+        self.evaluate = crazy.evaluator(model, device, self.encoding)
+        self.next = 0
+        self.heads = None
+
+    def moved(self):
+        """The position changed: from the first step again."""
+        self.next = 0
+        self.heads = None
+
+    def wants_time(self) -> bool:
+        return self.next < len(self.steps)
+
+    @torch.no_grad()
+    def _heads(self, game: pe.Game) -> tuple[float, float]:
+        """The network's predicted final score lead (in points) and turns
+        left, for the player to move, from their view."""
+        planes, globals_ = self.encoding.encode_state(game, game.current_player)
+        out = self.model(as_input(planes[None], self.model, self.device),
+                         as_input(globals_[None], self.model, self.device))
+        lead = float(out["score_end"].float().reshape(-1)[0])
+        lead = pe.SCORE_SCALE * math.atanh(max(-0.999, min(0.999, lead)))
+        return lead, float(out["turns_left"].float().reshape(-1)[0]) * pe.TURNS_LEFT_SCALE
+
+    def step(self, player: Player):
+        game = player.session.game
+        k = self.next
+        self.next += 1
+        if self.heads is None:
+            self.heads = self._heads(game)
+        found = pe.search(game, self.encoding, self.evaluate, self.searches[k],
+                          network_beliefs=self.network_beliefs, seed=k)
+        value = search_value(found)
+        moves, visits, values = found[0], found[1], found[2]
+        total = max(1, sum(visits))
+        order = sorted(range(len(moves)), key=lambda i: -visits[i])[:self.shown]
+        tribes = player.session.lockstep.seat_of
+        name = {seat: t for seat, t in zip(range(len(game.players)), self._tribes(player))}
+        lead, turns = self.heads
+        lines = [f"── turn {game.turn} · your move ({name.get(game.current_player, '?')}) "
+                 f"── search {self.steps[k]}{' ✓' if not self.wants_time() else ' …'}",
+                 f"  you {bar((value + 1) / 2)} {50 * (value + 1):3.0f}%   "
+                 f"final score lead {lead:+.0f}, ~{turns:.0f} turns left"]
+        for pid, (v, turn) in sorted(player.ai_values.items()):
+            seat = tribes.get(pid)
+            lines.append(f"  AI  {bar((v + 1) / 2)} {50 * (v + 1):3.0f}%   "
+                         f"{name.get(seat, '?')}'s own view, at its move on turn {turn}")
+        for rank, i in enumerate(order):
+            lines.append(f"  {'best' if rank == 0 else '    '}  {game.describe(moves[i]):34s} "
+                         f"{100 * visits[i] / total:3.0f}%  {values[i]:+.2f}")
+        self.display.show(lines, final=not self.wants_time())
+
+    def _tribes(self, player: Player) -> list[str]:
+        state = player.session.real.state()
+        return [p["tribe"] for p in state["PlayerStates"] if p["Id"] != mirror.NATURE]
 
 
 def main():
@@ -278,6 +487,11 @@ def main():
     parser.add_argument("--network-beliefs", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--blocks", type=int, default=6)
+    parser.add_argument("--eval", action="store_true",
+                        help="show each side's evaluation under the log, updated on your turns")
+    parser.add_argument("--eval-steps", type=int, nargs="+", default=[32, 64, 128, 256, 512],
+                        help="the budgets your evaluation's searches go through after each "
+                             "command (simulations, or evaluations with --evaluations)")
     # (each decision holds the app until it's searched: about 0.2 s at
     # --evaluations 128 --samples 1, 1.5 s at 512 and 2, 3 s at 200 and 4)
     add_search_arguments(parser, simulations=128, samples=2, turn_search=["8"],
@@ -287,15 +501,19 @@ def main():
     from .play import load
     device = torch.device(args.device) if args.device else pick_device()
     model = load(args.checkpoint, device, args.channels, args.blocks)
-    pick = searcher(model, device, side_searches(args, 1)[0], args.network_beliefs)
+    search = side_searches(args, 1)[0]
+    pick = searcher(model, device, search, args.network_beliefs)
     seats = {s.lower() for s in args.seats} if args.seats else None
+    display = Display()
+    watcher = (Watcher(model, device, search, args.eval_steps, display, args.network_beliefs)
+               if args.eval else None)
     print(f"waiting for the app on {args.socket}", flush=True)
     while True:
         app = App(args.socket)
-        print("connected: the app's AI seats are stockNavalon's", flush=True)
+        display.log("connected: the app's AI seats are stockNavalon's")
         try:
-            Player(app, pick, seats, args.oracle, args.build,
-                   log=lambda s: print(s, flush=True)).run()
+            Player(app, pick, seats, args.oracle, args.build, log=display.log,
+                   watcher=watcher).run()
         except ConnectionError:
             pass
         finally:

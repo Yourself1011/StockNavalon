@@ -33,6 +33,8 @@ il2cpp::Object *deserializeCommand(const std::string &bytes);
 // from-th on (CommandStack) as {"hex", "command": its JSON}
 std::string savedState(il2cpp::Object *state);
 std::string commandsSince(il2cpp::Object *state, int from);
+// how many commands have been played (CommandStack)
+int commandCount(il2cpp::Object *state);
 
 // An ActionManager for a game read back as it was (deserializeState),
 // started or not: every player made a person as in startMatch, handicaps
