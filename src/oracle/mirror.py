@@ -489,12 +489,13 @@ class Lockstep:
     plays each command first, and its random outcomes are fixed on ours; the
     two are compared before each. The real game's map starts ours; seats in
     `ai_seats` are played by the game's own AI, with Crazy's handicap moved
-    onto them (the game makes its first seat the person). Used by play() and
+    onto them (the game makes its first seat the person; with
+    `ai_handicap` False every seat gets the usual income). Used by play() and
     by the terminal game (stocknavalon.play --crazy). With `real`, a real
     game already going (stocknavalon.live's copy of the app's game) instead
     of a new one."""
 
-    def __init__(self, args, seed, tribes, ai_seats=(), real=None):
+    def __init__(self, args, seed, tribes, ai_seats=(), real=None, ai_handicap=True):
         self.args, self.seed, self.ai_seats = args, seed, tuple(ai_seats)
         preset = mapstats.PRESETS.get(args.type, args.type)
         self.real = real or RealGame(args.oracle, args.build, preset, args.size, tribes,
@@ -508,7 +509,8 @@ class Lockstep:
             ids = {s: i for i, s in self.seat_of.items()}
             bot = max(p["handicap"] for p in state["PlayerStates"] if p["Id"] in self.seat_of)
             for s, i in ids.items():
-                self.real.ask(f"set 0 player {i} handicap {bot if s in ai_seats else 1}")
+                kept = s in ai_seats and ai_handicap
+                self.real.ask(f"set 0 player {i} handicap {bot if kept else 1}")
             state = self.real.state()
         income = [next(p["handicap"] for p in state["PlayerStates"] if p["Id"] == i)
                   for i in sorted(self.seat_of, key=self.seat_of.get)]
@@ -695,18 +697,18 @@ class Lockstep:
 
 
 def play(args, seed, setup=None, choose=random_choice, ai_seats=(), pick=None, tribes=None,
-         max_turns=None, result=None):
+         max_turns=None, result=None, ai_handicap=True):
     """Plays one game on both engines; `setup(real, game, seat_of)` can change
     the start on both first (scenarios.py), and `choose(rng, legal)` picks each
     command's index in the real legal list. Against the game's own AI: the
     seats in `ai_seats` are played by it (AI.GetMove, at Crazy, with Crazy's
-    handicap), and the others by `pick(game)`, which returns one of our
-    Commands (the bot's move on our game). Stops at the first difference as
-    always, or at `max_turns`; `result`, a dict, gets the winning seat (None
-    for none yet), the turns and the scores."""
+    handicap unless `ai_handicap` is False), and the others by `pick(game)`,
+    which returns one of our Commands (the bot's move on our game). Stops at
+    the first difference as always, or at `max_turns`; `result`, a dict, gets
+    the winning seat (None for none yet), the turns and the scores."""
     rng = random.Random(seed)
     tribes = tribes or rng.sample(mapstats.TRIBES, 2)
-    step_ = Lockstep(args, seed, tribes, ai_seats)
+    step_ = Lockstep(args, seed, tribes, ai_seats, ai_handicap=ai_handicap)
     game = step_.game
     try:
         if result is not None:

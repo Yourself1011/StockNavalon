@@ -31,8 +31,7 @@ import torch
 import polyengine as pe
 
 from .model import load_weights, pick_device
-from .run import (HELDOUT_POSITIONS, make_trainer, parser, run_city_weight,
-                  run_learning_rate)
+from .run import make_trainer, parser, run_city_weight, run_learning_rate
 from .train import heldout_losses, reanalyse
 from .versus import load_side
 
@@ -54,7 +53,7 @@ def main():
     p.add_argument("--eval-every", type=int, default=500)
     p.add_argument("--heldout-games", type=int, default=400,
                    help="the latest this many held-out games, for the held-out positions")
-    p.add_argument("--heldout-positions", type=int, default=4 * HELDOUT_POSITIONS)
+    p.add_argument("--heldout-positions", type=int, default=2048)
     p.add_argument("--out", default=None, help="where to save (default: <dir>/offline)")
     args = p.parse_args()
     out = args.out or os.path.join(args.dir, "offline")

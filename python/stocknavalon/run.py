@@ -25,6 +25,7 @@ log (log.txt). Ctrl-C stops it cleanly; running again resumes.
 from __future__ import annotations
 
 import argparse
+import collections
 import dataclasses
 import json
 import multiprocessing
@@ -65,12 +66,10 @@ class Window:
     skipped: int = 0
 
 
-# the size of the fixed held-out set, and the held-out games it's drawn
-# from, one position at a time: from too few, it's a handful of games and
-# says little (the first one, drawn as soon as there were 512 positions,
-# came from a few early games and swung between 0.7 and 1.3)
-HELDOUT_POSITIONS = 512
-HELDOUT_MIN_GAMES = 100
+# the losses on fresh games (FreshLosses): over the latest this many, at
+# most this many positions scored a status line, one per game sampled
+FRESH_GAMES = 200
+FRESH_POSITIONS = 512
 # the self-play worker process's own CPU threads for torch: its network runs
 # on the GPU, so a few are plenty, and more would compete with the run's
 WORKER_TORCH_THREADS = 2
@@ -112,55 +111,9 @@ def log(run_dir: str, entry: dict[str, Any]):
 _COLOUR = sys.stdout.isatty()
 
 
-# what heldout.npz keeps beside the examples
-HELDOUT_EXTRAS = ("games", "version", "game_seeds", "moves")
-
-
 def finite_weights(weights: dict) -> bool:
     """Whether every floating-point tensor in saved weights is finite."""
     return all(torch.isfinite(t).all() for t in weights.values() if t.is_floating_point())
-
-
-def without_positions(saved: dict) -> dict:
-    """The held-out examples alone, as heldout_losses takes them."""
-    return {k: v for k, v in saved.items() if k not in HELDOUT_EXTRAS}
-
-
-def load_heldout(path: str, records: list[pe.GameRecord], encoding: pe.Encoding,
-                 run_dir: str) -> dict | None:
-    """The saved held-out set, or None to draw one. When the encoding has
-    changed, the same positions are encoded again from the held-out games
-    (`records`), so the numbers stay comparable; a set saved before positions
-    were kept, or whose games are gone, is drawn again (a new baseline)."""
-    if not os.path.exists(path):
-        return None
-    with np.load(path) as saved:
-        saved = dict(saved)
-    if "games" not in saved:
-        log(run_dir, {"event": "held-out set redrawn", "reason": "drawn from too few games"})
-        return None
-    # a set saved without its version can only be judged by its shapes
-    current = (int(saved.get("version", pe.ENCODING_VERSION)) == pe.ENCODING_VERSION
-               and saved["targets"].shape[1] == encoding.target_count
-               and saved["globals"].shape[1] == encoding.global_count
-               and saved["side_targets"].shape[1] == encoding.side_target_count
-               and "turn_positions" in saved)
-    if current:
-        return without_positions(saved)
-    if "game_seeds" in saved:
-        index = {r.game_seed: i for i, r in enumerate(records)}
-        seeds = [int(s) for s in saved["game_seeds"]]
-        if all(s in index for s in seeds):
-            positions = [(index[s], int(m)) for s, m in zip(seeds, saved["moves"])]
-            examples = encoding.encode_examples(records, positions)
-            np.savez_compressed(path, **examples, games=saved["games"],
-                                version=np.array(pe.ENCODING_VERSION),
-                                game_seeds=saved["game_seeds"], moves=saved["moves"])
-            log(run_dir, {"event": "held-out set encoded again",
-                          "version": pe.ENCODING_VERSION})
-            return examples
-    log(run_dir, {"event": "held-out set redrawn", "reason": "the encoding changed"})
-    return None
 
 
 def _style(text: str, code: str) -> str:
@@ -179,7 +132,7 @@ def pretty(e: dict[str, Any]) -> str:
     kind = e["event"]
     if kind == "status":
         losses = e.get("losses") or {}
-        held = e.get("heldout") or {}
+        fresh = e.get("fresh") or {}
         parts = [
             (f"train waiting for {_num(e['filling'][1])} positions "
              f"({_num(e['filling'][0])} so far)" if e.get("filling") else
@@ -224,10 +177,9 @@ def pretty(e: dict[str, Any]) -> str:
             f"loss {_num(losses.get('total'), 3)} "
             f"(policy KL {_num(losses.get('policy_kl'), 3)}, "
             f"value {_num(losses.get('value'), 3)})",
-            f"held-out {_num(held.get('total'), 3)} "
-            f"(KL {_num(held.get('policy_kl'), 3)}, value {_num(held.get('value'), 3)}"
-            + (f", bias {held['value_bias']:+.3f}" if held.get("value_bias") is not None else "")
-            + ")",
+            f"fresh games: value {_num(fresh.get('value'), 3)}"
+            + (f", bias {fresh['value_bias']:+.3f}" if fresh.get("value_bias") is not None else "")
+            + f" (of {_num(fresh.get('games'))})",
         ]
         return f"{when}  {_style('status', '1')}  " + "  |  ".join(parts)
     if kind == "evaluation":
@@ -397,8 +349,8 @@ def parser() -> argparse.ArgumentParser:
                         "what a move leads to soon is credited at once. 1: the "
                         "result alone. The values are the training network's "
                         "own, reanalysed (--reanalyse-steps), not the search "
-                        "values recorded by the network that played. Held-out "
-                        "losses still use the result")
+                        "values recorded by the network that played. The "
+                        "losses on fresh games still use the result")
     p.add_argument("--reanalyse-steps", type=int, default=2000,
                    help="with --value-lambda, every this many training steps the "
                         "whole buffer's turn starts are valued again by the "
@@ -407,7 +359,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--value-per-turn", action=argparse.BooleanOptionalAction, default=False,
                    help="weigh each player turn the same in the value loss, not "
                         "each move, against the network rating the player to move "
-                        "too well (the held-out bias); off: the bias fell to about "
+                        "too well (the bias on fresh games); off: the bias fell to about "
                         "0 without it")
     p.add_argument("--value-share", type=float, default=0.2,
                    help="the share of samples the value trains on, so each "
@@ -424,12 +376,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--handicap-share", type=float, default=0.2,
                    help="share of self-play games where one side, at random, "
                         "gets an edge, so the bot learns to fight from behind; "
-                        "kept out of the held-out set and the self-play measures")
+                        "kept out of the held-out games and the self-play measures")
     p.add_argument("--handicap-income-share", type=float, default=0.75,
                    help="of handicap games, the share where the edge is extra "
                         "capital income each turn, as the game's own bots get "
                         "(Hard +1, Crazy +3); the rest get a head start in stars")
-    p.add_argument("--handicap-income", type=int, nargs="+", default=[1, 2],
+    p.add_argument("--handicap-income", type=int, nargs="+", default=[1, 2, 3],
                    help="the extra capital income handicap games draw from")
     p.add_argument("--handicap-stars", type=int, nargs="+", default=[3, 6, 10],
                    help="the head starts handicap games draw from")
@@ -520,7 +472,8 @@ def parser() -> argparse.ArgumentParser:
                    help="their turn limit (the side ahead on score wins, undecided)")
     p.add_argument("--holdout-every", type=int, default=20,
                    help="one finished self-play game in this many is kept out "
-                        "of training, for the held-out loss")
+                        "of training, in holdout.txt, for the analysis tools "
+                        "(offline, diagnose, valuesource)")
     p.add_argument("--minutes", type=float, default=float("inf"),
                    help="stop after this long")
     p.add_argument("--self-play", choices=["best", "latest"], default="latest",
@@ -711,10 +664,8 @@ def main():
         buffer.add(recent)
     holdout_path = os.path.join(args.dir, "holdout.txt")
     holdout = pe.ReplayBuffer(100_000)
-    # as loaded, before self-play adds to it: for encoding the held-out set
-    # again when the layout changes
-    holdout_records = pe.load_records(holdout_path) if os.path.exists(holdout_path) else []
-    holdout.add(holdout_records)
+    if os.path.exists(holdout_path):
+        holdout.add(pe.load_records(holdout_path))
     log(
         args.dir,
         {
@@ -840,9 +791,7 @@ def main():
               if trainer.steps == 0 and not initialized else 0)
     began = last_log = last_checkpoint = time.perf_counter()
     window = Window()
-    heldout_set_path = os.path.join(args.dir, "heldout.npz")
-    heldout_set = load_heldout(heldout_set_path, holdout_records, encoding, args.dir)
-    del holdout_records
+    fresh_losses = FreshLosses()
     try:
         while time.perf_counter() - began < args.minutes * 60:
             if player.error is not None:
@@ -898,21 +847,19 @@ def main():
                 # why training is idle, before it has enough to train on
                 if buffer.positions < args.min_positions:
                     entry["filling"] = [buffer.positions, args.min_positions]
-                # a fixed held-out set, chosen once there are enough games and
-                # saved, so the numbers stay comparable across restarts
-                if heldout_set is None and holdout.game_count >= HELDOUT_MIN_GAMES:
-                    # wins only and every weight 1: it measures the real
-                    # objective, whatever the training targets are blended
-                    # with; one position per game sampled, across all of them
-                    heldout_set = holdout.sample_examples(
-                        encoding, HELDOUT_POSITIONS, 0, per_game=1, positions=True)
-                    np.savez_compressed(heldout_set_path, **heldout_set,
-                                        games=np.array(holdout.game_count),
-                                        version=np.array(pe.ENCODING_VERSION))
-                    heldout_set = without_positions(heldout_set)
-                    log(args.dir, {"event": "held-out set drawn",
-                                   "games": holdout.game_count})
-                entry["heldout"] = heldout_losses(model, device, heldout_set, gpu_lock)
+                fresh = player.take_fresh()
+                if fresh:
+                    scored = pe.ReplayBuffer(10**9)
+                    scored.add(fresh)
+                    if scored.positions:
+                        # wins only and every weight 1: the real objective,
+                        # whatever the training targets are blended with
+                        examples = scored.sample_examples(
+                            encoding, min(FRESH_POSITIONS, scored.positions),
+                            trainer.steps, per_game=1)
+                        fresh_losses.add(len(fresh), heldout_losses(model, device, examples,
+                                                                    gpu_lock))
+                entry["fresh"] = fresh_losses.mean()
                 log(args.dir, entry)
                 window = Window()
                 last_log = now
@@ -955,6 +902,36 @@ def main():
         checkpoint()
         log(args.dir, {"event": "stopped", "steps": trainer.steps,
                        "games": player.totals["games"]})
+
+
+class FreshLosses:
+    """The network's losses on fresh games, a measure of how training goes
+    besides the gates: each status line, on the ordinary self-play games
+    that came in since the last (pure win targets, every weight 1), averaged
+    over the latest FRESH_GAMES games, each line's weighed by its games.
+    They went into the buffer at most a status line before, so training has
+    seen next to none of their positions; and they're the network's own
+    recent play, where a fixed set's old targets are ones a better network
+    should disagree with."""
+
+    def __init__(self):
+        self.lines: collections.deque[tuple[int, dict[str, float]]] = collections.deque()
+
+    def add(self, games: int, losses: dict[str, float] | None):
+        if losses is None:
+            return
+        self.lines.append((games, losses))
+        while sum(g for g, _ in self.lines) - self.lines[0][0] >= FRESH_GAMES:
+            self.lines.popleft()
+
+    def mean(self) -> dict[str, float] | None:
+        if not self.lines:
+            return None
+        result: dict[str, float] = {"games": sum(g for g, _ in self.lines)}
+        for name in dict.fromkeys(n for _, losses in self.lines for n in losses):
+            held = [(g, losses[name]) for g, losses in self.lines if name in losses]
+            result[name] = round(sum(g * v for g, v in held) / sum(g for g, _ in held), 4)
+        return result
 
 
 def status(window: Window, player: "SelfPlayThread", buffer: pe.ReplayBuffer,
@@ -1037,6 +1014,9 @@ class SelfPlayThread(threading.Thread):
         self.error = None
         self._lock = threading.Lock()
         self._window = {"games": 0, "evaluated": 0}
+        # the ordinary games come in since the run last took them
+        # (take_fresh), for the losses on fresh games
+        self._fresh: list[pe.GameRecord] = []
         self._fog_share = None
         # the worker's latest measures (Worker.measures), and its time and
         # cache totals at the last status line
@@ -1096,7 +1076,7 @@ class SelfPlayThread(threading.Thread):
 
     def add_games(self, games: list[pe.GameRecord]):
         """Games played elsewhere (a gate's) for training: into the buffer and
-        the record file, but not the held-out set or self-play's measures."""
+        the record file, but not the held-out games or self-play's measures."""
         with _records_lock:
             pe.save_records(games, self.records_path)
             self.buffer.add(games)
@@ -1119,6 +1099,14 @@ class SelfPlayThread(threading.Thread):
             self._window["games"] += games
             self._window["evaluated"] += evaluated
             self.totals["games"] += games
+            self._fresh += [g for g in kept_games + held_games if g.handicap_leader < 0
+                            and not g.catch_up and g.pool_opponent_seat < 0]
+
+    def take_fresh(self) -> list[pe.GameRecord]:
+        """The ordinary self-play games come in since the last call."""
+        with self._lock:
+            fresh, self._fresh = self._fresh, []
+        return fresh
 
     def run(self):
         try:

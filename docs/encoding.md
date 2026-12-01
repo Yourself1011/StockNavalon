@@ -13,7 +13,7 @@ constexpr int ENCODING_VERSION = 17;
 ```
 
 - **Sizes** all follow from the config; the counts shown are for N = 11, P = 2. A larger N only changes the padding (the trunk is fully convolutional with pooled heads); more players changes the first and last layers.
-- **Versioning:** `ENCODING_VERSION` goes up whenever the meaning of any plane, slot or target changes. A run's saved held-out set records it, and is encoded again from its games when it differs (game records hold commands, so they always encode with the current version). New inputs go last, so older networks still load (`load_weights` in `model.py`: zero weights for new inputs, fresh weights for new or reshaped heads in `NEWER_HEADS`). What each version added:
+- **Versioning:** `ENCODING_VERSION` goes up whenever the meaning of any plane, slot or target changes. Game records hold commands, so they always encode with the current version. New inputs go last, so older networks still load (`load_weights` in `model.py`: zero weights for new inputs, fresh weights for new or reshaped heads in `NEWER_HEADS`). What each version added:
   - 2: opponents' tribes hidden until met; starting scores. 3: climate planes, possible tribes, climates seen. 4: opening changes, capital position. 5: the `unexplored` belief head.
   - 6: map type. 7: stars and income side targets. 8: short-term value side targets. 9: shore planes. 10: reach planes, city-danger globals. 11: lethal plane, doomed-defender globals. 12: turns-left side target.
   - 13: head start. 14: capital income bonus. 15: reach and danger follow the current movement rules (no layout change). 16: the AquaCrop plane and AquaCrop in the `unexplored` head. 17: the lighthouse finder plane.

@@ -277,29 +277,21 @@ def test_gate_stops_once_its_verdict_cannot_change():
     assert settled(wins(3) + losses(3), 5)
 
 
-def test_held_out_set_keeps_its_positions_when_the_encoding_changes(tmp_path):
-    import numpy as np
-    from stocknavalon.run import load_heldout
-    enc = pe.Encoding()
-    records = pe.play_games(pe.self_play_config(search=dict(simulations=10), max_turns=4), 4,
-                          seed=5, threads=2)
-    held = pe.ReplayBuffer(100_000)
-    held.add(records)
-    drawn = held.sample_examples(enc, 8, 0, per_game=1, positions=True)
-    path = str(tmp_path / "heldout.npz")
-    # saved by an older encoding: drawn again from the same positions
-    np.savez_compressed(path, **drawn, games=np.array(4), version=np.array(pe.ENCODING_VERSION - 1))
-    again = load_heldout(path, records, enc, str(tmp_path))
-    assert again is not None and "game_seeds" not in again
-    for key in ("planes", "globals", "policy", "value", "targets"):
-        assert np.array_equal(again[key], drawn[key]), key
-    # and saved under the current version from then on
-    with np.load(path) as saved:
-        assert int(saved["version"]) == pe.ENCODING_VERSION
-    assert load_heldout(path, records, enc, str(tmp_path)) is not None
-    # its games gone: a new set
-    np.savez_compressed(path, **drawn, games=np.array(4), version=np.array(pe.ENCODING_VERSION - 1))
-    assert load_heldout(path, records[:1], enc, str(tmp_path)) is None
+def test_fresh_losses_average_the_latest_games_weighed_by_games():
+    from stocknavalon.run import FRESH_GAMES, FreshLosses
+    fresh = FreshLosses()
+    assert fresh.mean() is None
+    fresh.add(10, None)
+    assert fresh.mean() is None
+    fresh.add(30, {"value": 0.6, "value_bias": 0.1})
+    fresh.add(10, {"value": 0.2})
+    mean = fresh.mean()
+    assert mean["games"] == 40 and mean["value"] == pytest.approx(0.5)
+    assert mean["value_bias"] == pytest.approx(0.1)
+    # older lines drop out once the newer ones cover the window
+    fresh.add(FRESH_GAMES, {"value": 0.9})
+    mean = fresh.mean()
+    assert mean["games"] == FRESH_GAMES and mean["value"] == pytest.approx(0.9)
 
 
 def test_ratings_put_networks_on_one_scale():
@@ -671,6 +663,9 @@ def test_self_play_runs_in_a_worker_and_its_games_reach_the_buffer(tmp_path, pro
     window = player.take_window()
     assert window["games"] == buffer.game_count + holdout.game_count and window["evaluated"] > 0
     assert 0 <= player.decided_recent() <= 1
+    # every game ordinary: all fresh, held-out ones too, taken once
+    assert len(player.take_fresh()) == buffer.game_count + holdout.game_count
+    assert player.take_fresh() == []
 
 
 @pytest.mark.parametrize("follows", ["best", "latest"])

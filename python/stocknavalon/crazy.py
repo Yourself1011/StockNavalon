@@ -186,6 +186,7 @@ class Settings:
     max_turns: int = 50
     history: int = 6
     save: str | None = None  # the real state at each rules difference
+    handicap: bool = True  # Crazy's extra income; False: the usual income
 
 
 @dataclass
@@ -249,7 +250,7 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
     try:
         steps, verdict, detail = mirror.play(args, seed, ai_seats=(1 - seat,), pick=pick,
                                              tribes=tribes, max_turns=settings.max_turns,
-                                             result=result)
+                                             result=result, ai_handicap=settings.handicap)
     except mirror.OracleFailed as e:
         return Outcome(seed, seat, tribes, map_type, None, False, result.get("turns", 0),
                        f"oracle failed: {e}", failed=True)
@@ -465,6 +466,8 @@ def main():
     parser.add_argument("--parallel", type=int, default=12,
                         help="games at a time, an oracle each")
     parser.add_argument("--save", help="save the real state at each rules difference here")
+    parser.add_argument("--handicap", action=argparse.BooleanOptionalAction, default=True,
+                        help="Crazy's extra income (--no-handicap: the usual income)")
     parser.add_argument("--device", default=None)
     parser.add_argument("--network-beliefs", action=argparse.BooleanOptionalAction,
                         default=True)
@@ -478,7 +481,8 @@ def main():
     device = torch.device(args.device) if args.device else pick_device()
     model = load(args.checkpoint, device, args.channels, args.blocks)
     search = side_searches(args, 1)[0]
-    settings = Settings(type=args.type, size=args.size, max_turns=args.max_turns, save=args.save)
+    settings = Settings(type=args.type, size=args.size, max_turns=args.max_turns, save=args.save,
+                        handicap=args.handicap)
     wins = losses = stopped = 0
     start = time.time()
 

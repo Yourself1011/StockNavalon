@@ -171,8 +171,7 @@ def losses(model: Network, out: dict[str, torch.Tensor],
                        + weights.value * result["value"]
                        + weights.beliefs * belief_total)
 
-    # side heads, where the record has their targets (older records and
-    # held-out sets made before them don't)
+    # side heads, where the record has their targets (older records don't)
     if "side_targets" in batch:
         side, side_masks = batch["side_targets"], batch["side_masks"].float()
         for name, k in (("score_soon", pe.SIDE_SCORE_SOON),
@@ -385,9 +384,8 @@ def reanalyse(buffer: pe.ReplayBuffer, model: Network, encoding: pe.Encoding,
 def heldout_losses(model: Network, device: torch.device,
                    examples: dict[str, np.ndarray] | None,
                    gpu_lock=None) -> dict[str, float] | None:
-    """The losses on a fixed set of examples from games kept out of training,
-    so the numbers are comparable over time: a sign of overfitting if they
-    rise while the training losses fall."""
+    """The losses on examples training hasn't seen (the run's fresh games,
+    offline's held-out positions), with `value_bias` beside them."""
     if examples is None:
         return None
     lock = gpu_lock if gpu_lock is not None else contextlib.nullcontext()

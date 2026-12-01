@@ -224,7 +224,7 @@ class Worker:
             return False
         path, opponent = drawn
         games, evaluated = runner.play(self.model, opponent, 8)
-        # for training, but not the held-out set or self-play's measures
+        # for training, but not the held-out games or self-play's measures
         outbox.put(("games", pe.records_to_text(games), "", len(games), evaluated))
         results = self._against.setdefault(path, collections.deque(maxlen=POOL_RESULTS))
         for g in games:
