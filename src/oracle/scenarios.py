@@ -383,6 +383,65 @@ def kills(rng):
     return setup, favouring(kind("AttackCommand"), 0.9)
 
 
+def juggernauts(rng):
+    """A Juggernaut beside an enemy on 1 HP on the shore, more enemies beside
+    that one: whether moving in after the kill, landing, stomps."""
+    where = {}
+
+    def setup(real, game, seat_of):
+        both = Both(real, game, seat_of)
+        seat = game.current_player
+        for tech in ("Fishing", "Sailing"):
+            both.tech(seat, tech)
+        land = (pe.TerrainType.FIELD, pe.TerrainType.FOREST)
+        free = lambda p: game.tiles[both.tile(*p)].unit < 0
+        x0, y0 = capital(game, seat)
+        for wx, wy in neighbours(game, x0, y0, (pe.TerrainType.WATER,)):
+            if game.tile_owner(both.tile(wx, wy)) != seat:
+                continue
+            shore = [p for p in neighbours(game, wx, wy, land) if free(p)]
+            if len(shore) < 2:
+                continue
+            both.build(seat, "Port", wx, wy)
+            both.rewards()
+            gx, gy = shore[0]
+            both.unit(seat, "Giant", gx, gy, ready=True)
+            ids = {i: s for s, i in both.id.items()}
+            legal = real.legal()
+            k = next((i for i, c in enumerate(legal) if c["$type"] == "MoveCommand"
+                      and c["To"]["x"] == wx and c["To"]["y"] == wy), None)
+            if k is None:
+                raise RuntimeError("the Giant isn't offered the port")
+            real.apply(k)
+            game.apply(mirror.to_command(legal[k], game, ids))
+            both.rewards()
+            both.ask(f"set 0 unit {wx} {wy} moved 0")
+            both.ask(f"set 0 unit {wx} {wy} attacked 0")
+            game.set_unit_ready(game.tiles[both.tile(wx, wy)].unit)
+            # the shore target, and enemies beside it to be stomped
+            tx, ty = shore[1]
+            both.unit(1 - seat, "Warrior", tx, ty)
+            both.ask(f"set 0 unit {tx} {ty} health 10")
+            game.set_unit_hp(both.tile(tx, ty), 10)
+            for p in [p for p in neighbours(game, tx, ty, land) if free(p)][:3]:
+                both.unit(1 - seat, "Warrior", *p)
+            where.update(port=(wx, wy), target=(tx, ty))
+            return
+        raise RuntimeError("no water beside the capital with two free shore tiles")
+
+    def choose(rng_, legal):
+        if where:
+            (wx, wy), (tx, ty) = where["port"], where["target"]
+            k = next((i for i, c in enumerate(legal) if c["$type"] == "AttackCommand"
+                      and (c["Origin"]["x"], c["Origin"]["y"]) == (wx, wy)
+                      and (c["Target"]["x"], c["Target"]["y"]) == (tx, ty)), None)
+            where.clear()
+            if k is not None:
+                return k
+        return mirror.random_choice(rng_, legal)
+    return setup, choose
+
+
 def portkills(rng):
     """Enemies on 1 HP on a port, ours and theirs, a Warrior of ours beside
     each: does the killer move onto the port?"""
@@ -492,7 +551,8 @@ def upgrades(rng):
 
 
 SCENARIOS = {f.__name__: f for f in (starvation, embassies, pushes, fights, stomps, boats, ports,
-                                     connections, kills, portkills, cloaks, infiltrations, upgrades)}
+                                     connections, kills, juggernauts, portkills, cloaks, infiltrations,
+                                     upgrades)}
 
 
 def main():

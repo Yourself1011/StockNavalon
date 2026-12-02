@@ -570,12 +570,26 @@ class Lockstep:
         theirs = project_real(state, self.seat_of)
         if legal and legal[0]["$type"] == "CityRewardCommand":
             # what it holds back is done already in ours: a unit made (a
-            # ruin's, a Dagger's) or embarking, stars paid (an infiltration's)
+            # ruin's, a Dagger's) or embarking, stars paid (an infiltration's),
+            # a splash or stomp (the move that found a lighthouse, levelling
+            # up a city) and the embassies it destroys
             for action in state.get("ActionStack") or []:
                 if action["$type"] in ("TrainAction", "EmbarkAction"):
                     t = _tile(action["Coordinates"], n)
                     ours["units"].pop(t, None)
                     theirs["units"].pop(t, None)
+                elif action["$type"] == "AttackAction":
+                    for key in ("Origin", "Target"):
+                        t = _tile(action[key], n)
+                        ours["units"].pop(t, None)
+                        theirs["units"].pop(t, None)
+                    if action["PlayerId"] in self.seat_of:
+                        seat = self.seat_of[action["PlayerId"]]
+                        ours["players"][seat]["pacifist"] = theirs["players"][seat]["pacifist"] = None
+                elif action["$type"] == "DestroyEmbassyAction":
+                    for side in (ours, theirs):
+                        for player in side["players"].values():
+                            player["embassies"] = None
                 elif (action["$type"] == "IncreaseCurrencyAction" and action["PlayerId"] in self.seat_of
                       # (a turn's income waits in ours too)
                       and not last.startswith("end turn")):

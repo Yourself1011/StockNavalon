@@ -567,6 +567,35 @@ def test_pool_draws_favour_the_opponents_the_current_network_struggles_with(tmp_
     assert list(player._pool_weights(["easy", "hard", "new"])) == [1 / 3] * 3
 
 
+def test_a_waiting_gate_goes_before_the_anchors_once(tmp_path):
+    import threading
+    from stocknavalon.run import EvaluationThread, parser
+    args = parser().parse_args(["--dir", str(tmp_path), "--channels", "16", "--blocks", "1"])
+    thread = EvaluationThread(
+        args, pe.Encoding(), torch.device("cpu"), threading.Lock(), {"model": {}, "steps": 0},
+        str(tmp_path / "best.pt"), on_new_best=lambda w, s: None, fog_share=lambda: 1.0,
+        on_gate=lambda v: None, on_games=lambda g: None, fog_state=lambda: {})
+    ran = []
+
+    def gate(weights, steps):
+        ran.append(f"gate {steps}")
+        # a new candidate comes in while each gate plays
+        if steps < 3:
+            thread._gate = ({}, steps + 1)
+
+    def anchors():
+        ran.append("anchors")
+        thread.stop.set()
+
+    thread._run_gate, thread._run_anchors = gate, anchors
+    thread._gate, thread._anchors = ({}, 1), 1
+    thread.run()
+    assert thread.error is None
+    # the gate waiting with the anchors first, then the anchors, though
+    # another gate is waiting by then
+    assert ran == ["gate 1", "anchors"]
+
+
 def test_a_gate_against_several_bests_plays_each_and_judges_the_total(tmp_path):
     import json
     import threading
