@@ -682,6 +682,31 @@ def test_a_run_logs_its_settings_at_the_start(tmp_path):
     assert "--gate-threshold 0.55" in line and "--batch" not in line
 
 
+def test_a_games_decisions_continue_the_last_trees_as_self_play_does():
+    # the Crazy and live games search one decision at a time: a move that
+    # showed nothing new continues the last decision's trees
+    from stocknavalon import crazy
+    tribes = [pe.Tribe.IMPERIUS, pe.Tribe.BARDUR]
+    game = pe.Game(pe.generate_map(tribes, size=11, seed=3), tribes, seed=3)
+    enc = pe.Encoding()
+    evaluate = crazy.evaluator(sn.Network(enc, channels=16, blocks=1).eval(),
+                               torch.device("cpu"), enc)
+    config = pe.SearchConfig()
+    config.simulations, config.samples, config.full_information = 32, 1, True
+    decisions = pe.DecisionSearch()
+    moves, visits, *_ = decisions.search(game, enc, evaluate, config, seed=1)
+    assert not decisions.reused and sum(visits) == config.simulations - 1
+    # the most visited move that keeps the turn
+    played = max((m for m in zip(moves, visits) if m[0].type != pe.CommandType.ENDTURN),
+                 key=lambda m: m[1])[0]
+    decisions.played(played)
+    game.apply(played)
+    _, again, *_ = decisions.search(game, enc, evaluate, config, seed=2)
+    assert decisions.reused and sum(again) == config.simulations - 1
+    # a one-off search starts afresh, as before
+    assert len(pe.search(game, enc, evaluate, config, seed=3)) == 6
+
+
 def test_the_crazy_evaluator_feeds_a_float16_network_its_own_precision():
     # a run's network is float16 for inference; the anchor against Crazy
     # failed when its evaluator sent float32 inputs

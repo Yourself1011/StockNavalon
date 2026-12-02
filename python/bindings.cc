@@ -1542,34 +1542,27 @@ void bindSearch(nb::module_ &m) {
         "before_command(game, command) is called before every command a person or "
         "a bot plays; outside_seats are played by outside_turn(game), which plays the "
         "turn on the game itself and returns its commands. Returns the exit code.");
+    // a search's result for Python: (moves, visits, values, priors, chosen
+    // index, leaves), leaves per move per leaf kind (count, mean value for
+    // the searcher)
+    auto searchTuple = [](const SearchResult &r) {
+        std::vector<std::vector<std::pair<int, double>>> leaves;
+        for (std::size_t i = 0; i < r.moves.size(); i++) {
+            auto &row = leaves.emplace_back();
+            for (int k = 0; k < LEAF_KINDS; k++) {
+                int n = r.leafCounts[i][k];
+                row.push_back({n, n ? r.leafValues[i][k] / n : 0.0});
+            }
+        }
+        return std::make_tuple(r.moves, r.visits, r.values, r.priors, r.chosen, leaves);
+    };
     m.def(
         "search",
-        [](const Game &game, const EncodingConfig &encoding, nb::callable evaluate,
-           const SearchConfig &config, bool networkBeliefs, std::uint64_t seed) {
+        [searchTuple](const Game &game, const EncodingConfig &encoding, nb::callable evaluate,
+                      const SearchConfig &config, bool networkBeliefs, std::uint64_t seed) {
             PythonEvaluator evaluator(encoding, evaluate);
-            int me = game.currentPlayer;
-            std::optional<Beliefs> beliefs;
-            if (networkBeliefs) {
-                std::vector<Evaluation> results;
-                evaluator.evaluate({EvalRequest{.game = &game, .player = me, .moves = nullptr,
-                                                .wantsBeliefs = true}},
-                                   results);
-                beliefs = std::move(results.at(0).beliefs);
-            }
-            if (!beliefs) {
-                beliefs = priorBeliefs(makeView(game, me));
-            }
-            SearchResult r = search(game, *beliefs, evaluator, config, seed);
-            // per move, per leaf kind: (count, mean value for the searcher)
-            std::vector<std::vector<std::pair<int, double>>> leaves;
-            for (std::size_t i = 0; i < r.moves.size(); i++) {
-                auto &row = leaves.emplace_back();
-                for (int k = 0; k < LEAF_KINDS; k++) {
-                    int n = r.leafCounts[i][k];
-                    row.push_back({n, n ? r.leafValues[i][k] / n : 0.0});
-                }
-            }
-            return std::make_tuple(r.moves, r.visits, r.values, r.priors, r.chosen, leaves);
+            DecisionSearch decisions;
+            return searchTuple(decisions.decide(game, evaluator, config, networkBeliefs, seed));
         },
         "game"_a, "encoding"_a, "evaluate"_a, "search"_a, "network_beliefs"_a = true,
         "seed"_a = 0,
@@ -1577,7 +1570,29 @@ void bindSearch(nb::module_ &m) {
         "for run_cli, with these settings (SearchConfig). Returns (moves, visits, values, priors, chosen index, "
         "leaves): leaves per move are (count, mean value for the searcher) of "
         "where its simulations ended: in the searcher's own turn, an "
-        "opponent's, the searcher's later turns, the game's end.");
+        "opponent's, the searcher's later turns, the game's end. For a game's "
+        "decisions one after another, DecisionSearch reuses the trees.");
+    nb::class_<DecisionSearch>(
+        m, "DecisionSearch",
+        "A game's decisions searched one after another, as self-play makes them: "
+        "beliefs asked once a turn, and the last decision's trees continued after "
+        "the command played (played()) when it's still that player's turn and the "
+        "move showed nothing new. One per game.")
+        .def(nb::init<>())
+        .def(
+            "search",
+            [searchTuple](DecisionSearch &d, const Game &game, const EncodingConfig &encoding,
+                          nb::callable evaluate, const SearchConfig &config,
+                          bool networkBeliefs, std::uint64_t seed) {
+                PythonEvaluator evaluator(encoding, evaluate);
+                return searchTuple(d.decide(game, evaluator, config, networkBeliefs, seed));
+            },
+            "game"_a, "encoding"_a, "evaluate"_a, "search"_a, "network_beliefs"_a = true,
+            "seed"_a = 0, "As polyengine.search, continuing the last decision's trees when it can.")
+        .def("played", &DecisionSearch::played, "command"_a,
+             "The command played after the last search, for the next one's reuse.")
+        .def_prop_ro("reused", &DecisionSearch::reused,
+                     "Whether the last search continued the previous decision's trees.");
     m.def(
         "search_positions",
         [](const Game &game, const EncodingConfig &encoding, nb::callable evaluate,

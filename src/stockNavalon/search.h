@@ -15,6 +15,7 @@
 #include "plans.h"
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <unordered_map>
 #include <optional>
 #include <random>
@@ -444,11 +445,44 @@ SearchResult search(const Game &game, const Beliefs &beliefs,
                     Evaluator &evaluator, const SearchConfig &config,
                     std::uint64_t seed);
 
+// Whether the player to move sees each of the search's tree roots exactly as
+// the real game (their encoded views are equal): the condition for
+// continuing a search's trees after a move (tree reuse)
+bool sameView(const BatchedSearch &search, const Game &real, bool fullInformation);
+
+// The decisions of a game searched one at a time, outside self-play (the
+// terminal game's bot, the matches against the real game's AI, live play), as
+// self-play makes them: the hidden state sampled from beliefs asked once a
+// turn (with networkBeliefs, else the priors), and the last decision's trees
+// continued after the command played (BatchedSearch::reuse) when it's still
+// that player's turn and the move showed nothing new (sameView).
+class DecisionSearch {
+  public:
+    // a search for the player to move; with `allowed`, only those root moves
+    // (a forced plan's), in a fresh search
+    SearchResult decide(const Game &game, Evaluator &evaluator, const SearchConfig &config,
+                        bool networkBeliefs, std::uint64_t seed,
+                        const std::vector<Command> *allowed = nullptr);
+    // the command played after the last decide(), for the next one's reuse
+    void played(const Command &command) { lastPlayed = command; }
+    // whether the last decide() continued the previous decision's trees
+    bool reused() const { return reusedLast; }
+
+  private:
+    std::unique_ptr<BatchedSearch> last;
+    std::optional<Command> lastPlayed;
+    int lastTurn = -1, lastPlayer = -1;
+    bool lastRestricted = false, reusedLast = false;
+    std::optional<Beliefs> beliefs;
+    int beliefsTurn = -1, beliefsPlayer = -1;
+};
+
 // Plays the whole of the current player's turn, each command the most
-// visited of a search on what that player can see; returns the commands. The
-// CLI's bot, with whichever evaluator. With `networkBeliefs`, the hidden state
-// is sampled from beliefs the evaluator gives for the turn's first position
-// (a request that wantsBeliefs, as in self-play), else from priorBeliefs.
+// visited of a search on what that player can see (DecisionSearch: tree reuse
+// as in self-play); returns the commands. The CLI's bot, with whichever
+// evaluator. With `networkBeliefs`, the hidden state is sampled from beliefs
+// the evaluator gives for the turn's first position (a request that
+// wantsBeliefs, as in self-play), else from priorBeliefs.
 // With `lastValue`, the search's value of the position at its last decision
 // of the turn, for the player whose turn it was (NaN if it never searched).
 // With `explain`, a few lines per decision appended to it: the command

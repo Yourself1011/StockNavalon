@@ -315,6 +315,87 @@ TEST_CASE("Gumbel search takes a win on the spot, and its policy target says so"
     }
 }
 
+TEST_CASE("a game's decisions one after another reuse the trees when the move showed nothing new") {
+    ScoreEvaluator evaluator;
+    SearchConfig config{.simulations = 120, .samples = 1, .horizon = 1,
+                        .fullInformation = true};
+    auto bestMove = [](const SearchResult &r) {
+        int best = -1;
+        for (std::size_t i = 0; i < r.moves.size(); i++) {
+            if (r.moves[i].type != CommandTypes::ENDTURN &&
+                (best < 0 || r.visits[i] > r.visits[best])) {
+                best = static_cast<int>(i);
+            }
+        }
+        REQUIRE(best >= 0);
+        return r.moves[best];
+    };
+    auto total = [](const SearchResult &r) {
+        int n = 0;
+        for (int v : r.visits) {
+            n += v;
+        }
+        return n;
+    };
+    Game start = makeGame(bigMap());
+    start.players[0].stars = 30;
+
+    // the move played, and the game the same as the tree saw it: continued,
+    // at the same budget
+    Game game = start;
+    DecisionSearch decisions;
+    Command played = bestMove(decisions.decide(game, evaluator, config, false, 5));
+    CHECK_FALSE(decisions.reused());
+    decisions.played(played);
+    game.apply(played);
+    SearchResult second = decisions.decide(game, evaluator, config, false, 6);
+    CHECK(decisions.reused());
+    CHECK(total(second) == config.simulations - 1);
+
+    // without the command played: a fresh search
+    CHECK(total(decisions.decide(game, evaluator, config, false, 7)) > 0);
+    CHECK_FALSE(decisions.reused());
+
+    // something the tree didn't see (stars from nowhere, as a revealed ruin
+    // might give): a fresh search
+    {
+        Game other = start;
+        DecisionSearch d;
+        Command move = bestMove(d.decide(other, evaluator, config, false, 5));
+        d.played(move);
+        other.apply(move);
+        other.players[0].stars += 5;
+        d.decide(other, evaluator, config, false, 6);
+        CHECK_FALSE(d.reused());
+    }
+
+    // a forced plan's restricted root: never continued
+    {
+        Game other = start;
+        DecisionSearch d;
+        std::vector<Command> allowed{bestMove(d.decide(other, evaluator, config, false, 5))};
+        Command move = bestMove(d.decide(other, evaluator, config, false, 6));
+        allowed.push_back({CommandTypes::ENDTURN});
+        d.decide(other, evaluator, config, false, 7, &allowed);
+        CHECK_FALSE(d.reused());
+        d.played(move);
+        other.apply(move);
+        d.decide(other, evaluator, config, false, 8);
+        CHECK_FALSE(d.reused());
+    }
+
+    // after the turn ends: a fresh search for the next player
+    {
+        Game other = start;
+        DecisionSearch d;
+        d.decide(other, evaluator, config, false, 5);
+        d.played({CommandTypes::ENDTURN});
+        other.apply({CommandTypes::ENDTURN});
+        d.decide(other, evaluator, config, false, 6);
+        CHECK_FALSE(d.reused());
+    }
+}
+
 TEST_CASE("Gumbel search continues a reused tree within the budget") {
     Game game = makeGame(bigMap());
     game.players[0].stars = 30;

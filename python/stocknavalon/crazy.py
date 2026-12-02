@@ -263,10 +263,13 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
     rng = random.Random(seed)
     tribes = tribes or rng.sample(mirror.mapstats.TRIBES, 2)
     moves = [0]
+    # beliefs once a turn and tree reuse, as self-play and gates search
+    decisions = pe.DecisionSearch()
 
     def pick(game: pe.Game) -> pe.Command:
-        found = pe.search(game, encoding, evaluate, search, network_beliefs=network_beliefs,
-                          seed=seed * 100003 + moves[0])
+        found = decisions.search(game, encoding, evaluate, search,
+                                 network_beliefs=network_beliefs,
+                                 seed=seed * 100003 + moves[0])
         moves[0] += 1
         commands, visits, chosen = found[0], found[1], found[4]
         # the search's moves are its samples' (what the player can see), so
@@ -275,8 +278,10 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
         # one first; without Gumbel there's none)
         legal = {mirror.command_key(c) for c in game.legal_commands()}
         order = sorted(range(len(commands)), key=lambda i: (i != chosen, -visits[i]))
-        return next((commands[i] for i in order if mirror.command_key(commands[i]) in legal),
-                    game.legal_commands()[0])
+        command = next((commands[i] for i in order if mirror.command_key(commands[i]) in legal),
+                       game.legal_commands()[0])
+        decisions.played(command)
+        return command
 
     args = argparse.Namespace(oracle=settings.oracle, build=settings.build, type=map_type,
                               size=settings.size, history=settings.history, save=settings.save,

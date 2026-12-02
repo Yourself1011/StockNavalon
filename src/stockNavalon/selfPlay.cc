@@ -29,26 +29,6 @@ GameRecord newRecord(const SelfPlayConfig &config, std::mt19937_64 &rng) {
     record.gameSeed = rng();
     return record;
 }
-// Whether every tree's root looks to the player to move exactly as the real
-// game does: the condition for reusing a search's trees
-bool sameView(const BatchedSearch &search, const Game &real, bool fullInformation) {
-    EncodingConfig config{.mapSize = real.size,
-                          .players = static_cast<int>(real.players.size())};
-    const std::size_t planes = planeCount(config) * real.size * real.size,
-                      globals = globalCount(config);
-    std::vector<float> realPlanes(planes), realGlobals(globals), planesOf(planes),
-        globalsOf(globals);
-    encodeState(real, real.currentPlayer, config, realPlanes.data(), realGlobals.data(),
-                fullInformation);
-    for (int t = 0; t < search.treeCount(); t++) {
-        encodeState(search.rootGame(t), real.currentPlayer, config, planesOf.data(),
-                    globalsOf.data(), fullInformation);
-        if (planesOf != realPlanes || globalsOf != realGlobals) {
-            return false;
-        }
-    }
-    return true;
-}
 } // namespace
 
 struct SelfPlaySession::Slot {

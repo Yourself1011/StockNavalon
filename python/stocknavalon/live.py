@@ -345,17 +345,25 @@ def searcher(model, device, search: pe.SearchConfig, network_beliefs: bool = Tru
     encoding = pe.Encoding()
     evaluate = crazy.evaluator(model, device, encoding)
     moves = [0]
+    # beliefs once a turn and tree reuse, as self-play searches: one
+    # DecisionSearch a game (its game object, which the session keeps)
+    current: list = [None, None]
 
     def pick(game: pe.Game) -> pe.Command:
-        found = pe.search(game, encoding, evaluate, search, network_beliefs=network_beliefs,
-                          seed=moves[0])
+        if current[0] is not game:
+            current[:] = [game, pe.DecisionSearch()]
+        decisions = current[1]
+        found = decisions.search(game, encoding, evaluate, search,
+                                 network_beliefs=network_beliefs, seed=moves[0])
         moves[0] += 1
         pick.last_value = search_value(found)
         commands, visits, chosen = found[0], found[1], found[4]
         legal = {mirror.command_key(c) for c in game.legal_commands()}
         order = sorted(range(len(commands)), key=lambda i: (i != chosen, -visits[i]))
-        return next((commands[i] for i in order if mirror.command_key(commands[i]) in legal),
-                    game.legal_commands()[0])
+        command = next((commands[i] for i in order if mirror.command_key(commands[i]) in legal),
+                       game.legal_commands()[0])
+        decisions.played(command)
+        return command
 
     pick.last_value = 0.0
     return pick

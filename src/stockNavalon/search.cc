@@ -1146,6 +1146,70 @@ SearchResult search(const Game &game, const Beliefs &beliefs,
     return batched.result(0);
 }
 
+bool sameView(const BatchedSearch &search, const Game &real, bool fullInformation) {
+    EncodingConfig config{.mapSize = real.size,
+                          .players = static_cast<int>(real.players.size())};
+    const std::size_t planes = planeCount(config) * real.size * real.size,
+                      globals = globalCount(config);
+    std::vector<float> realPlanes(planes), realGlobals(globals), planesOf(planes),
+        globalsOf(globals);
+    encodeState(real, real.currentPlayer, config, realPlanes.data(), realGlobals.data(),
+                fullInformation);
+    for (int t = 0; t < search.treeCount(); t++) {
+        encodeState(search.rootGame(t), real.currentPlayer, config, planesOf.data(),
+                    globalsOf.data(), fullInformation);
+        if (planesOf != realPlanes || globalsOf != realGlobals) {
+            return false;
+        }
+    }
+    return true;
+}
+
+SearchResult DecisionSearch::decide(const Game &game, Evaluator &evaluator,
+                                    const SearchConfig &config, bool networkBeliefs,
+                                    std::uint64_t seed, const std::vector<Command> *allowed) {
+    int me = game.currentPlayer;
+    // once a turn, as self-play asks
+    if (!beliefs || beliefsTurn != game.turn || beliefsPlayer != me) {
+        beliefs.reset();
+        if (networkBeliefs) {
+            std::vector<Evaluation> results;
+            evaluator.evaluate({EvalRequest{.game = &game,
+                                            .player = me,
+                                            .moves = nullptr,
+                                            .wantsBeliefs = true}},
+                               results);
+            beliefs = std::move(results.at(0).beliefs);
+        }
+        if (!beliefs) {
+            beliefs = priorBeliefs(makeView(game, me));
+        }
+        beliefsTurn = game.turn;
+        beliefsPlayer = me;
+    }
+    // reuse as self-play does (not for a plan's restricted root, or after one)
+    std::unique_ptr<BatchedSearch> previous = std::move(last);
+    reusedLast = !allowed && !lastRestricted && previous && lastPlayed &&
+                 lastTurn == game.turn && lastPlayer == me &&
+                 previous->reuse(*lastPlayed, config) &&
+                 sameView(*previous, game, config.fullInformation);
+    if (reusedLast) {
+        last = std::move(previous);
+    } else {
+        last = std::make_unique<BatchedSearch>(std::vector<const Game *>{&game},
+                                               std::vector<Beliefs>{*beliefs}, config, seed);
+        if (allowed) {
+            last->restrictRoot(*allowed);
+        }
+    }
+    lastPlayed.reset();
+    lastTurn = game.turn;
+    lastPlayer = me;
+    lastRestricted = allowed != nullptr;
+    run(*last, evaluator);
+    return last->result(0);
+}
+
 namespace {
 // For playTurn's `explain`: the command played, then the root's leading
 // moves (by visits, then prior) and End Turn, with prior, visits and value.
@@ -1199,20 +1263,8 @@ std::vector<Command> playTurn(Game &game, Evaluator &evaluator,
     }
     std::vector<Command> played;
     int me = game.currentPlayer;
-    // once for the turn, as self-play does
-    std::optional<Beliefs> beliefs;
-    if (networkBeliefs) {
-        std::vector<Evaluation> results;
-        evaluator.evaluate({EvalRequest{.game = &game,
-                                        .player = me,
-                                        .moves = nullptr,
-                                        .wantsBeliefs = true}},
-                           results);
-        beliefs = std::move(results.at(0).beliefs);
-    }
-    if (!beliefs) {
-        beliefs = priorBeliefs(makeView(game, me));
-    }
+    // beliefs once for the turn and tree reuse, as self-play does
+    DecisionSearch decisions;
     // a turn always ends, but cap it in case
     while (!game.gameOver() && game.currentPlayer == me && played.size() < 200) {
         // a forced opening: only the plan's commands, played at once when
@@ -1237,15 +1289,8 @@ std::vector<Command> playTurn(Game &game, Evaluator &evaluator,
             }
             restricted = allowed.size() < legal.size();
         }
-        SearchResult result;
-        if (restricted) {
-            BatchedSearch batched({&game}, {*beliefs}, config, rng());
-            batched.restrictRoot(allowed);
-            run(batched, evaluator);
-            result = batched.result(0);
-        } else {
-            result = search(game, *beliefs, evaluator, config, rng());
-        }
+        SearchResult result = decisions.decide(game, evaluator, config, networkBeliefs, rng(),
+                                               restricted ? &allowed : nullptr);
         // the root's value: its moves' values, weighted by visits
         double total = 0, visits = 0;
         for (std::size_t i = 0; i < result.moves.size(); i++) {
@@ -1262,6 +1307,7 @@ std::vector<Command> playTurn(Game &game, Evaluator &evaluator,
         if (explain) {
             explainDecision(game, result, command, visits > 0 ? total / visits : 0, *explain);
         }
+        decisions.played(command);
         apply(command);
         played.push_back(command);
     }

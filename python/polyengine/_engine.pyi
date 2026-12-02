@@ -1737,8 +1737,27 @@ def run_cli(args: Sequence[str], encoding: Encoding, evaluate: Callable, search:
 
 def search(game: Game, encoding: Encoding, evaluate: Callable, search: SearchConfig, network_beliefs: bool = True, seed: int = 0) -> tuple[list[Command], list[int], list[float], list[float], int, list[list[tuple[int, float]]]]:
     """
-    One search for the player to move, as the CLI's bot does, `evaluate` as for run_cli, with these settings (SearchConfig). Returns (moves, visits, values, priors, chosen index, leaves): leaves per move are (count, mean value for the searcher) of where its simulations ended: in the searcher's own turn, an opponent's, the searcher's later turns, the game's end.
+    One search for the player to move, as the CLI's bot does, `evaluate` as for run_cli, with these settings (SearchConfig). Returns (moves, visits, values, priors, chosen index, leaves): leaves per move are (count, mean value for the searcher) of where its simulations ended: in the searcher's own turn, an opponent's, the searcher's later turns, the game's end. For a game's decisions one after another, DecisionSearch reuses the trees.
     """
+
+class DecisionSearch:
+    """
+    A game's decisions searched one after another, as self-play makes them: beliefs asked once a turn, and the last decision's trees continued after the command played (played()) when it's still that player's turn and the move showed nothing new. One per game.
+    """
+
+    def __init__(self) -> None: ...
+
+    def search(self, game: Game, encoding: Encoding, evaluate: Callable, search: SearchConfig, network_beliefs: bool = True, seed: int = 0) -> tuple[list[Command], list[int], list[float], list[float], int, list[list[tuple[int, float]]]]:
+        """
+        As polyengine.search, continuing the last decision's trees when it can.
+        """
+
+    def played(self, command: Command) -> None:
+        """The command played after the last search, for the next one's reuse."""
+
+    @property
+    def reused(self) -> bool:
+        """Whether the last search continued the previous decision's trees."""
 
 def search_positions(game: Game, encoding: Encoding, evaluate: Callable, search: SearchConfig, network_beliefs: bool = True, seed: int = 0) -> dict:
     """
