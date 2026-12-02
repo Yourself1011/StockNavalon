@@ -72,11 +72,13 @@ class _Clock:
 
 @torch.no_grad()
 def _launch(networks: list, session: pe.SelfPlaySession, encoding: pe.Encoding,
-            device: torch.device, gpu_lock, clock: _Clock) -> _Pending | None:
+            device: torch.device, gpu_lock, clock: _Clock, route=None) -> _Pending | None:
     """Prepares the session's waiting positions on the CPU and starts the
     network on them, without waiting for it: one network for every position,
-    or one per side (a match, or an opponent-pool game), each side's outputs
-    put together on the GPU. Only each position's move logits are kept
+    or one per side (a match), or per `route(sides, games)`, which gives each
+    position's group and a network per group (opponent-pool games, an
+    opponent per game: PoolPlay), each group's outputs put together on the
+    GPU. Only each position's move logits are kept
     (logits[rows, slots]), so a few KB come back from the GPU instead of
     every slot of every position."""
     planes, globals_, _ = session.pending_inputs(encoding, legal=False)
@@ -86,7 +88,7 @@ def _launch(networks: list, session: pe.SelfPlaySession, encoding: pe.Encoding,
         return None
     rows, slots = session.pending_slots(encoding)
     belief_rows = session.pending_belief_rows()
-    if all(n is networks[0] for n in networks):
+    if route is None and all(n is networks[0] for n in networks):
         clock.to("cpu")
         model = networks[0]
         with gpu_lock:
@@ -100,6 +102,8 @@ def _launch(networks: list, session: pe.SelfPlaySession, encoding: pe.Encoding,
         return _Pending(moves, out["value"], b, beliefs, tie_breaks(out))
 
     side_of = session.pending_sides()
+    group_of, networks = ((side_of, networks) if route is None
+                          else route(side_of, session.pending_games()))
     clock.to("cpu")
     on = lambda a: torch.from_numpy(a).to(device)
     with gpu_lock:
@@ -109,8 +113,8 @@ def _launch(networks: list, session: pe.SelfPlaySession, encoding: pe.Encoding,
         ties = torch.zeros((b, 2), device=device)
         beliefs = (torch.zeros((len(belief_rows), encoding.belief_output_count), device=device)
                    if len(belief_rows) else None)
-        for side, network in enumerate(networks):
-            idx = np.nonzero(side_of == side)[0]
+        for group, network in enumerate(networks):
+            idx = np.nonzero(group_of == group)[0]
             if len(idx) == 0:
                 continue
             assert network is not None  # only network sides' positions are pending
@@ -119,11 +123,11 @@ def _launch(networks: list, session: pe.SelfPlaySession, encoding: pe.Encoding,
             local[idx] = np.arange(len(idx))
             out = network(as_input(planes[idx], network, device),
                           as_input(globals_[idx], network, device))
-            mine = np.nonzero(side_of[rows] == side)[0]
+            mine = np.nonzero(group_of[rows] == group)[0]
             moves[on(mine)] = out["policy"][on(local[rows[mine]]), on(slots[mine])].float()
             values[on(idx)] = out["value"].float()
             ties[on(idx)] = tie_breaks(out).float()
-            mine = np.nonzero(side_of[belief_rows] == side)[0]
+            mine = np.nonzero(group_of[belief_rows] == group)[0]
             if len(mine):
                 beliefs[on(mine)] = belief_outputs(out, on(local[belief_rows[mine]]),
                                                    encoding).float()
@@ -144,14 +148,15 @@ def _collect(session: pe.SelfPlaySession, encoding: pe.Encoding,
 
 
 def alternate(sessions: list[pe.SelfPlaySession], networks: list, encoding: pe.Encoding,
-              device: torch.device, gpu_lock, launching, clock: _Clock | None = None):
+              device: torch.device, gpu_lock, launching, clock: _Clock | None = None,
+              route=None):
     """Sessions taking turns, so the CPU and the GPU work at the same time:
     while the GPU evaluates one session's batch, the CPU prepares the next
     one's and feeds the previous results in. Yields each session as its
     batch's results go in, with the batch's size. New batches are launched
     while `launching()`; once it's false, what's in flight is collected and
     it stops, leaving the sessions with nothing pending. `clock`, if given,
-    gets the time split (TIMES)."""
+    gets the time split (TIMES); `route`, as _launch's."""
     clock = clock if clock is not None else _Clock(dict.fromkeys(TIMES, 0.0))
     pending: list[_Pending | None] = [None] * len(sessions)
     current = 0
@@ -159,7 +164,7 @@ def alternate(sessions: list[pe.SelfPlaySession], networks: list, encoding: pe.E
         if pending[current] is None and launching():
             # the CPU work outside the lock, queueing the GPU's inside
             pending[current] = _launch(networks, sessions[current], encoding, device,
-                                       gpu_lock, clock)
+                                       gpu_lock, clock, route)
         other = (current + 1) % len(sessions)
         waiting = pending[other]
         if waiting is not None:
@@ -209,8 +214,10 @@ class SelfPlay:
         return self._play([model], games, progress, progress_seconds)
 
     def _play(self, networks: list, games: int, progress=None,
-              progress_seconds: float = 30.0) -> tuple[list[pe.GameRecord], dict[str, float]]:
-        """play, with one network for every side or one per side."""
+              progress_seconds: float = 30.0,
+              route=None) -> tuple[list[pe.GameRecord], dict[str, float]]:
+        """play, with one network for every side, one per side, or per
+        `route` (_launch's)."""
         for network in networks:
             network.eval()
         encoding, device, sessions = self.encoding, self.device, self.sessions
@@ -220,7 +227,7 @@ class SelfPlay:
         clock = _Clock(self.times)
         # once enough games are in, only what's in flight is collected
         for session, size in alternate(sessions, networks, encoding, device, self.gpu_lock,
-                                       lambda: len(records) < games, clock):
+                                       lambda: len(records) < games, clock, route):
             evaluated += size
             batches += 1
             lookups, hits = session.cache_stats()
@@ -239,32 +246,67 @@ class SelfPlay:
 
 class PoolPlay(SelfPlay):
     """Opponent-pool games, continuously (as SelfPlay, two sessions taking
-    turns): the current network against an earlier one, at random seats,
-    with self-play's settings but no handicaps; only the current network's
-    moves get training targets. The opponent can change between calls; games
-    in flight carry on against the new one."""
+    turns): the current network against earlier ones, with self-play's
+    settings but no handicaps; only the current network's moves get training
+    targets. Games come in pairs, as gates' do (the same map and tribes, the
+    current network in each seat), and each pair plays one opponent from
+    start to end, drawn when it first needs one: with hundreds of games in
+    flight, an opponent shared by all of them would change many times within
+    each game, and its results would go to whichever was drawn last."""
 
     def __init__(self, encoding: pe.Encoding, device: torch.device,
                  config: pe.SelfPlayConfig, parallel: int = 64, seed: int = 0, gpu_lock=None):
         config = config.copy()
         config.handicap_share = 0.0
         config.sides = ["network", "network"]
-        config.random_seats = True
+        config.paired = True
         config.train_sides = [True, False]
         super().__init__(encoding, device, config, parallel, seed, gpu_lock)
-        self._networks = None
+        self._model = None
+        # each pair's opponent, by its game seed (shared by the pair), and
+        # its games finished so far
+        self._opponents: dict[int, tuple[str, Network]] = {}
+        self._finished: dict[int, int] = {}
 
-    def play(self, model: Network, opponent: Network,
-             games: int) -> tuple[list[pe.GameRecord], int]:
-        """Plays until at least `games` more have finished. Returns those
-        records, and the positions evaluated."""
-        if self._networks != (id(model), id(opponent)):
-            # cached answers came from other networks (or older weights,
+    def play(self, model: Network, draw,
+             games: int) -> tuple[list[pe.GameRecord], list[str | None], int]:
+        """Plays until at least `games` more have finished, a new pair's
+        opponent from `draw()`, a (name, network). Returns those records,
+        each one's opponent by name (None if it ended before the opponent's
+        first move), and the positions evaluated."""
+        if self._model != id(model):
+            # cached answers came from another network (or older weights,
             # cleared by the caller's clear_caches)
             self.clear_caches()
-            self._networks = (id(model), id(opponent))
-        records, stats = self._play([model, opponent], games)
-        return records, int(stats["evaluated"])
+            self._model = id(model)
+
+        def route(sides: np.ndarray, games_of: np.ndarray):
+            group_of = np.zeros(len(sides), np.int64)
+            networks, group = [model], {}
+            theirs = np.nonzero(sides == 1)[0]
+            seeds, inverse = np.unique(games_of[theirs], return_inverse=True)
+            for k, seed in enumerate(seeds.tolist()):
+                if seed not in self._opponents:
+                    self._opponents[seed] = draw()
+                network = self._opponents[seed][1]
+                if id(network) not in group:
+                    group[id(network)] = len(networks)
+                    networks.append(network)
+                group_of[theirs[inverse == k]] = group[id(network)]
+            return group_of, networks
+
+        records, stats = self._play([model], games, route=route)
+        names = []
+        for r in records:
+            seed = r.game_seed
+            names.append(self._opponents[seed][0] if seed in self._opponents else None)
+            # a pair's opponent is kept until both its games are done
+            self._finished[seed] = self._finished.get(seed, 0) + 1
+            if self._finished[seed] == 2:
+                self._opponents.pop(seed, None)
+                del self._finished[seed]
+        return records, names, int(stats["evaluated"])
+
 
 def play(model: Network, encoding: pe.Encoding, device: torch.device,
          games: int, config: pe.SelfPlayConfig, parallel: int = 64, seed: int = 0,

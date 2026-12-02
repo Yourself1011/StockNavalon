@@ -1613,6 +1613,11 @@ class SelfPlaySession:
         For each pending position, the side (0 or 1) whose network evaluates it: in a match, only network sides' positions are pending. Call after pending_inputs.
         """
 
+    def pending_games(self) -> NDArray[numpy.uint64]:
+        """
+        For each pending position, the game it's from, by its seed (GameRecord.game_seed, which the two games of a pair share). Call after pending_inputs.
+        """
+
     def pending_slots(self, encoding: Encoding) -> tuple[NDArray[numpy.int64], NDArray[numpy.int64]]:
         """
         For the pending positions' moves, flattened: (rows, slots) to gather from the policy logits, logits[rows, slots], so only those leave the GPU. Call after pending_inputs.
@@ -1753,7 +1758,7 @@ def play_random_games(games: int, tribes: Sequence[Tribe], type: MapType = MapTy
     Plays random games on generated maps. Returns (winner, turns) for each; winner is -1 if the turn limit came first.
     """
 
-ENCODING_VERSION: int = 16
+ENCODING_VERSION: int = 17
 
 RULES_VERSION: int = 87
 

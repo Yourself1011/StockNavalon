@@ -1143,6 +1143,17 @@ void bindSearch(nb::module_ &m) {
             "evaluates it: in a match, only network sides' positions are "
             "pending. Call after pending_inputs.")
         .def(
+            "pending_games",
+            [](SelfPlaySession &s) {
+                const std::vector<std::uint64_t> &games = s.waitingGames();
+                auto out = newArray<std::uint64_t>({games.size()});
+                std::copy(games.begin(), games.end(), out.data());
+                return out;
+            },
+            "For each pending position, the game it's from, by its seed "
+            "(GameRecord.game_seed, which the two games of a pair share). "
+            "Call after pending_inputs.")
+        .def(
             "pending_slots",
             [](SelfPlaySession &s, const EncodingConfig &c) {
                 std::vector<int> rows, slots;

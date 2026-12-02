@@ -44,8 +44,8 @@ SOCKET = "/tmp/stocknavalon-live.sock"
 
 
 class App:
-    """The app's side of the socket: its decisions and events (the commands
-    it executes), in order, and its answers to requests in the oracle's terms
+    """The app's side of the socket: its decisions and events (its game, as
+    it changes), in order, and its answers to requests in the oracle's terms
     (initial, commands, state, legal). A thread reads everything as it comes,
     so the app never waits on a full socket."""
 
@@ -83,6 +83,7 @@ class App:
         return self.inbox.get(timeout=timeout)
 
     def ask(self, request: str):
+        """The app's answer (it answers during a decision)."""
         self.file.write(request + "\n")
         self.file.flush()
         reply = self.replies.get(timeout=300)
@@ -215,9 +216,10 @@ class Player:
         return tribe in self.seats
 
     def on_event(self, event: dict):
-        """A command the app executed: followed at once if it's the next one
-        (a copy's, or one already followed, is left; a gap waits for the next
-        decision's catch_up). With the game's starting state, a new game."""
+        """The app's game, sent when it's new to us (a new game, or one under
+        way when we connected: with its starting state) or has new commands:
+        the ones not followed yet are followed now, so the game's followed
+        between decisions (a gap waits for the next decision's catch_up)."""
         self.local = event.get("local", self.local)
         try:
             initial = event.get("initial")
@@ -227,10 +229,13 @@ class Player:
                 self.session = Session(initial, self.oracle, self.build, self.log)
                 self.given_up = False
                 self.ai_values.clear()
-            since = event["since"]
-            if self.session is None or self.given_up or since["count"] != self.session.done + 1:
+            if self.session is None or self.given_up:
                 return
-            self.session.follow(since["commands"])
+            skip = self.session.done - event["from"]
+            commands = event["since"]["commands"]
+            if skip < 0 or skip >= len(commands):
+                return
+            self.session.follow(commands[skip:])
         except (mirror.Difference, RuntimeError, ValueError) as e:
             if not self.given_up:
                 self.log(f"can't follow the game ({e}): the app's AI plays this game")
@@ -302,9 +307,11 @@ class Player:
 
     def run(self):
         while True:
+            # with a Watcher, on your turns: its evaluation stepped on while
+            # nothing comes
+            searching = self.watcher is not None and self.yours() and self.watcher.wants_time()
             try:
-                idle = self.watcher is not None and self.yours() and self.watcher.wants_time()
-                message = self.app.next(timeout=0 if idle else None)
+                message = self.app.next(timeout=0 if searching else None)
             except queue.Empty:
                 try:
                     self.watcher.step(self)

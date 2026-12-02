@@ -352,6 +352,61 @@ def test_per_side_networks_give_the_same_batch_as_one_network():
     assert one.outputs()[3] is not None  # network beliefs were asked for
 
 
+def test_each_opponent_pool_pair_plays_one_opponent_throughout(monkeypatch):
+    import collections
+    import copy
+    from stocknavalon.selfplay import PoolPlay
+    enc = pe.Encoding()
+    current = sn.Network(enc, channels=16, blocks=1).eval()
+    earlier = [copy.deepcopy(current) for _ in range(3)]
+    runner = PoolPlay(enc, torch.device("cpu"),
+                      pe.self_play_config(search=dict(simulations=8, samples=1), max_turns=6,
+                                          quick_simulations=4, full_share=1.0),
+                      parallel=8, seed=3)
+    # which game each opponent's positions came from: wrap each opponent so
+    # its calls are seen, the games told apart by what route() gives it
+    drawn = []
+
+    def draw():
+        k = len(drawn) % 3
+        drawn.append(k)
+        return f"earlier {k}", earlier[k]
+
+    played = collections.defaultdict(set)
+    real_launch = sn.selfplay._launch
+
+    def launch(networks, session, encoding, device, gpu_lock, clock, route=None):
+        if route is not None:
+            def seen(sides, games):
+                group_of, nets = route(sides, games)
+                for g, n in zip(games.tolist(), group_of.tolist()):
+                    if n > 0:
+                        played[g].add(id(nets[n]))
+                return group_of, nets
+            return real_launch(networks, session, encoding, device, gpu_lock, clock, seen)
+        return real_launch(networks, session, encoding, device, gpu_lock, clock, route)
+
+    monkeypatch.setattr(sn.selfplay, "_launch", launch)
+    games, names = [], []
+    for _ in range(3):
+        g, n, _ = runner.play(current, draw, 4)
+        games += g
+        names += n
+    # every game's opponent moves came from one network, its pair's
+    assert played and all(len(nets) == 1 for nets in played.values())
+    # one draw per pair, and both games of a pair credited to it, the current
+    # network in each seat
+    assert len(drawn) == len(played)
+    by_pair = collections.defaultdict(list)
+    for g, name in zip(games, names):
+        by_pair[g.game_seed].append((name, g.pool_opponent_seat))
+    for results in by_pair.values():
+        assert len({name for name, _ in results if name is not None}) <= 1
+        if len(results) == 2:
+            assert {seat for _, seat in results} == {0, 1}
+    assert len({name for name in names if name}) > 1
+
+
 def test_opponent_pool_games_train_only_the_current_network_at_either_seat(tmp_path):
     from stocknavalon.run import pool_snapshots
     from stocknavalon.selfplay import PoolPlay
@@ -362,8 +417,8 @@ def test_opponent_pool_games_train_only_the_current_network_at_either_seat(tmp_p
                       pe.self_play_config(search=dict(simulations=8, samples=1), max_turns=8,
                                           quick_simulations=4, full_share=1.0),
                       parallel=8, seed=3)
-    games, evaluated = runner.play(current, earlier, 6)
-    assert len(games) >= 6 and evaluated > 0
+    games, names, evaluated = runner.play(current, lambda: ("earlier", earlier), 6)
+    assert len(games) >= 6 and evaluated > 0 and len(names) == len(games)
     assert {g.pool_opponent_seat for g in games} == {0, 1}
     # the earlier network's moves have no policy targets: only the current
     # network's train (the C++ tests check which moves those are)

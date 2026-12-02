@@ -207,6 +207,11 @@ class SelfPlaySession {
     const std::vector<int> &waitingSides() const {
         return prepared ? servedSides : requestSides;
     }
+    // and the game each is from, by its seed (GameRecord::gameSeed, which
+    // the two games of a pair share)
+    const std::vector<std::uint64_t> &waitingGames() const {
+        return prepared ? servedGames : requestGames;
+    }
     void submit(const std::vector<Evaluation> &results);
 
     // ---- the evaluation cache ----
@@ -276,6 +281,7 @@ class SelfPlaySession {
     std::vector<GameRecord> done_;
     std::vector<EvalRequest> requests;
     std::vector<int> requestSides;
+    std::vector<std::uint64_t> requestGames;
     // per slot with requests: the slot, and how many
     std::vector<std::pair<int, int>> owners;
     // after prepare(): the pending positions encoded, their keys and slots,
@@ -304,6 +310,7 @@ class SelfPlaySession {
     std::vector<int> requestSlot, servedFrom;
     std::vector<EvalRequest> served;
     std::vector<int> servedSides;
+    std::vector<std::uint64_t> servedGames;
     std::vector<char> answered;
     std::vector<Evaluation> answers;
     CacheStats cacheStats;

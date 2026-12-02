@@ -7,9 +7,10 @@
 // game in the oracle's terms (version, initial, commands, state, legal) before it
 // answers: play the k-th legal command, or pass (the app's own AI decides).
 // With nobody connected, or on any error, the app's AI plays as always.
-// Every command executed on the app's game (ActionManager.ExecuteCommand),
-// anyone's, is also sent as an event, answered by nothing, so the game can be
-// followed between decisions.
+// Between decisions, the app's game is watched once a frame (GameManager.Update)
+// and sent as an event, answered by nothing, when it's new to the connection or
+// has new commands: so it's followed from the moment the app opens a game, or
+// mid-game from the moment stockNavalon connects.
 //
 // Everything about the game runs on the app's main thread, inside the hooked
 // call; only the socket's accept loop has a thread of its own.
@@ -64,6 +65,8 @@ void say(const char *format, ...) {
 // ---- the socket ----
 
 std::atomic<int> client{-1};
+// a new connection, not yet sent the game (watch)
+std::atomic<bool> fresh{false};
 
 std::string socketPath() {
     const char *path = std::getenv("STOCKNAVALON_LIVE_SOCKET");
@@ -89,6 +92,7 @@ void acceptLoop() {
             continue;
         }
         // the newest connection wins
+        fresh = true;
         int old = client.exchange(fd);
         if (old >= 0) {
             close(old);
@@ -97,9 +101,11 @@ void acceptLoop() {
     }
 }
 
+// what's been read from the socket and not yet taken as lines
+std::string pending;
+
 // the line read, or false: the connection's gone (or silent too long)
 bool readLine(int fd, std::string &line) {
-    static std::string pending;
     line.clear();
     while (true) {
         std::size_t end = pending.find('\n');
@@ -181,6 +187,83 @@ struct Answer {
     Object *command = nullptr;
 };
 
+// The app's own game (GameManager.GameState), or null: in the oracle, which
+// stands in for the app in check.py, there's none
+Object *appGame() {
+    try {
+        return callStatic("PolytopiaAssembly.dll", "GameManager", "get_GameState");
+    } catch (const std::exception &) {
+        return nullptr;
+    }
+}
+
+// the app's game's starting state (ClientBase.initialGameState), or null
+Object *initialState() {
+    try {
+        Object *session = callStatic("PolytopiaAssembly.dll", "GameManager", "get_Client");
+        return session ? member(session, "initialGameState") : nullptr;
+    } catch (const std::exception &) {
+        return nullptr;
+    }
+}
+
+void release(std::vector<GCHandle> &legal) {
+    for (GCHandle h : legal) {
+        gchandle_free(h);
+    }
+    legal.clear();
+}
+
+// The answer to a request about `state` (docs/live.md); `legal` keeps the
+// last legal list for a decision's play. Throws on a bad request.
+std::string serve(const std::string &request, std::istringstream &words, Object *state,
+                  std::vector<GCHandle> &legal) {
+    if (request == "version") {
+        return "{\"version\":" +
+               std::to_string(*static_cast<int *>(object_unbox(
+                   callStatic("GameLogicAssembly.dll", "VersionManager", "get_GameVersion")))) +
+               "}";
+    }
+    if (request == "initial") {
+        Object *initial = initialState();
+        if (initial == nullptr) {
+            throw std::runtime_error("no initial state");
+        }
+        return oracle::savedState(initial);
+    }
+    if (state == nullptr) {
+        throw std::runtime_error("no game");
+    }
+    if (request == "commands") {
+        int from = 0;
+        words >> from;
+        return oracle::commandsSince(state, from);
+    }
+    if (request == "state") {
+        return oracle::dump(state);
+    }
+    if (request == "legal") {
+        release(legal);
+        std::string reply = "[";
+        for (Object *command : oracle::legalCommands(state)) {
+            reply += (legal.empty() ? "" : ",") + oracle::dump(command);
+            legal.push_back(gchandle_new(command, false));
+        }
+        return reply + "]";
+    }
+    throw std::runtime_error("unknown request " + request);
+}
+
+std::string errorReply(const std::exception &e) {
+    std::string text = e.what();
+    for (char &c : text) {
+        if (c == '"' || c == '\\' || c == '\n') {
+            c = ' ';
+        }
+    }
+    return "{\"error\":\"" + text + "\"}";
+}
+
 // One decision: told to the connected side, then its requests answered
 // until it decides. Any failure is a pass.
 Answer decide(const char *kind, Object *state, int player) {
@@ -189,13 +272,6 @@ Answer decide(const char *kind, Object *state, int player) {
         return {};
     }
     std::vector<GCHandle> legal;
-    auto release = [&] {
-        for (GCHandle h : legal) {
-            gchandle_free(h);
-        }
-        legal.clear();
-    };
-    Answer answer;
     try {
         std::string hello = std::string("{\"decide\":\"") + kind + "\",\"player\":" + std::to_string(player) +
                             ",\"local\":" + std::to_string(localPlayer()) + "}";
@@ -208,68 +284,33 @@ Answer decide(const char *kind, Object *state, int player) {
             std::istringstream words(line);
             std::string request;
             words >> request;
+            if (request == "pass") {
+                release(legal);
+                return {};
+            }
+            if (request == "none") {
+                release(legal);
+                return {Answer::NONE, nullptr};
+            }
             std::string reply;
             // no collection during a request: what it builds is held in our
             // own memory, which the collector doesn't scan (as in the oracle)
             gc_disable();
             try {
-                if (request == "pass") {
-                    gc_enable();
-                    release();
-                    return {};
-                } else if (request == "none") {
-                    gc_enable();
-                    release();
-                    answer.kind = Answer::NONE;
-                    return answer;
-                } else if (request == "play") {
+                if (request == "play") {
                     std::size_t k = 0;
                     words >> k;
                     if (k >= legal.size()) {
                         throw std::runtime_error("no legal command " + std::to_string(k));
                     }
-                    answer.kind = Answer::PLAY;
-                    answer.command = gchandle_get_target(legal[k]);
+                    Answer answer{Answer::PLAY, gchandle_get_target(legal[k])};
                     gc_enable();
-                    release();
+                    release(legal);
                     return answer;
-                } else if (request == "initial") {
-                    Object *session = callStatic("PolytopiaAssembly.dll", "GameManager", "get_Client");
-                    Object *initial = session ? member(session, "initialGameState") : nullptr;
-                    if (initial == nullptr) {
-                        throw std::runtime_error("no initial state");
-                    }
-                    reply = oracle::savedState(initial);
-                } else if (request == "commands") {
-                    int from = 0;
-                    words >> from;
-                    reply = oracle::commandsSince(state, from);
-                } else if (request == "version") {
-                    reply = "{\"version\":" +
-                            std::to_string(*static_cast<int *>(object_unbox(
-                                callStatic("GameLogicAssembly.dll", "VersionManager", "get_GameVersion")))) +
-                            "}";
-                } else if (request == "state") {
-                    reply = oracle::dump(state);
-                } else if (request == "legal") {
-                    release();
-                    reply = "[";
-                    for (Object *command : oracle::legalCommands(state)) {
-                        reply += (legal.empty() ? "" : ",") + oracle::dump(command);
-                        legal.push_back(gchandle_new(command, false));
-                    }
-                    reply += "]";
-                } else {
-                    throw std::runtime_error("unknown request " + request);
                 }
+                reply = serve(request, words, state, legal);
             } catch (const std::exception &e) {
-                std::string text = e.what();
-                for (char &c : text) {
-                    if (c == '"' || c == '\\' || c == '\n') {
-                        c = ' ';
-                    }
-                }
-                reply = "{\"error\":\"" + text + "\"}";
+                reply = errorReply(e);
             }
             gc_enable();
             if (!writeLine(fd, reply)) {
@@ -279,7 +320,7 @@ Answer decide(const char *kind, Object *state, int player) {
     } catch (const std::exception &e) {
         say("decision failed: %s", e.what());
     }
-    release();
+    release(legal);
     drop(fd);
     return {};
 }
@@ -337,51 +378,63 @@ bool trigger(Object *state, Object **command, const Method *method) {
     return originalTrigger(state, command, method);
 }
 
-using ExecuteFn = bool (*)(Object *, Object *, Object **, const Method *);
-ExecuteFn originalExecute = nullptr;
-// the app's game's starting state last sent (a new one starts a new game)
-Object *sentInitial = nullptr;
+using UpdateFn = void (*)(Object *, const Method *);
+UpdateFn originalUpdate = nullptr;
 
-// The app's own game (GameManager.GameState), or null: in the oracle, which
-// stands in for the app in check.py, there's none
-Object *appGame() {
-    try {
-        return callStatic("PolytopiaAssembly.dll", "GameManager", "get_GameState");
-    } catch (const std::exception &) {
-        return nullptr;
-    }
-}
+// the game as last sent: its starting state (held, so no later game's can
+// take its address) and how many of its commands
+GCHandle sentInitial = nullptr;
+int sentCount = 0;
 
-bool execute(Object *manager, Object *command, Object **error, const Method *method) {
-    bool done = originalExecute(manager, command, error, method);
+// The app's game, sent if it's new to the connection or has new commands:
+// {"event": "game", "local", "from", "since" (as commands <from> answers),
+// "initial" (for a new one)}
+void watch() {
     int fd = client.load();
-    if (!done || fd < 0) {
-        return done;
+    if (fd < 0) {
+        return;
     }
+    bool newConnection = fresh.exchange(false);
     gc_disable();
     try {
-        Object *state = member(manager, "gameState");
-        Object *app = appGame();
-        // only the app's game: not a copy a feature plays on
-        if (state != nullptr && (app == nullptr || app == state)) {
-            // the command just played, with how many there are now
-            std::string event = "{\"event\":\"command\",\"local\":" + std::to_string(localPlayer()) +
-                                ",\"since\":" + oracle::commandsSince(state, oracle::commandCount(state) - 1);
-            Object *session = app ? callStatic("PolytopiaAssembly.dll", "GameManager", "get_Client") : nullptr;
-            Object *initial = session ? member(session, "initialGameState") : nullptr;
-            if (initial != nullptr && initial != sentInitial) {
-                event += ",\"initial\":" + oracle::savedState(initial);
-                sentInitial = initial;
+        Object *state = appGame();
+        Object *initial = state ? initialState() : nullptr;
+        if (initial != nullptr) {
+            bool newGame = newConnection || sentInitial == nullptr || gchandle_get_target(sentInitial) != initial;
+            int count = oracle::commandCount(state);
+            if (newGame || count != sentCount) {
+                // (fewer commands than sent: the game was taken back, so sent again)
+                int from = newGame || count < sentCount ? 0 : sentCount;
+                std::string event = "{\"event\":\"game\",\"local\":" + std::to_string(localPlayer()) +
+                                    ",\"from\":" + std::to_string(from) +
+                                    ",\"since\":" + oracle::commandsSince(state, from);
+                if (from == 0) {
+                    event += ",\"initial\":" + oracle::savedState(initial);
+                }
+                if (!writeLine(fd, event + "}")) {
+                    drop(fd);
+                } else {
+                    if (sentInitial != nullptr) {
+                        gchandle_free(sentInitial);
+                    }
+                    sentInitial = gchandle_new(initial, false);
+                    sentCount = count;
+                }
             }
-            if (!writeLine(fd, event + "}")) {
-                drop(fd);
-            }
+        } else if (newConnection) {
+            fresh = true;  // no game open yet: sent once there is
         }
     } catch (const std::exception &e) {
-        say("command not sent: %s", e.what());
+        say("game not sent: %s", e.what());
     }
     gc_enable();
-    return done;
+}
+
+void update(Object *manager, const Method *method) {
+    originalUpdate(manager, method);
+    if (!deciding) {
+        watch();
+    }
 }
 
 void *methodPointer(const char *assembly, const char *klass, const char *method, int params) {
@@ -418,9 +471,7 @@ void afterInit() {
         for (Target t : {Target{"AI", "GetMove", 3, reinterpret_cast<void *>(&getMove),
                                 reinterpret_cast<void **>(&originalGetMove)},
                          Target{"CommandTriggerUtils", "TryGetTriggerCommand", 2,
-                                reinterpret_cast<void *>(&trigger), reinterpret_cast<void **>(&originalTrigger)},
-                         Target{"ActionManager", "ExecuteCommand", 2, reinterpret_cast<void *>(&execute),
-                                reinterpret_cast<void **>(&originalExecute)}}) {
+                                reinterpret_cast<void *>(&trigger), reinterpret_cast<void **>(&originalTrigger)}}) {
             void *code = methodPointer("GameLogicAssembly.dll", t.klass, t.method, t.params);
             std::string why = live::hook(code, t.replacement, t.original);
             if (!why.empty()) {
@@ -428,6 +479,16 @@ void afterInit() {
             }
             say("hooked %s.%s at %p (%s + 0x%lx)", t.klass, t.method, code, info.dli_fname,
                 static_cast<unsigned long>(reinterpret_cast<char *>(code) - static_cast<char *>(info.dli_fbase)));
+        }
+        // the app's frame, for watching its game between decisions: without
+        // it (the oracle standing in has no frames) only decisions catch up
+        try {
+            void *code = methodPointer("PolytopiaAssembly.dll", "GameManager", "Update", 0);
+            std::string why = live::hook(code, reinterpret_cast<void *>(&update),
+                                         reinterpret_cast<void **>(&originalUpdate));
+            say(why.empty() ? "hooked GameManager.Update" : "GameManager.Update not hooked: %s", why.c_str());
+        } catch (const std::exception &e) {
+            say("GameManager.Update not hooked: %s", e.what());
         }
         std::thread(acceptLoop).detach();
     } catch (const std::exception &e) {

@@ -606,7 +606,8 @@ std::string savedState(Object *state) {
 }
 
 int commandCount(Object *state) {
-    return static_cast<int>(elements(getField<Object *>(state, "<CommandStack>k__BackingField")).size());
+    // the List's own count (cheap: the live game checks it every frame)
+    return getField<int>(getField<Object *>(state, "<CommandStack>k__BackingField"), "_size");
 }
 
 std::string commandsSince(Object *state, int from) {

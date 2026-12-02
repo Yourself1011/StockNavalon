@@ -535,6 +535,7 @@ const std::vector<EvalRequest> &SelfPlaySession::pending() {
     prepared = false;
     served.clear();
     servedSides.clear();
+    servedGames.clear();
     servedFrom.clear();
     // each game on its own, in parallel: they share nothing
     pool->run(static_cast<int>(slots.size()), [&](int i) {
@@ -571,12 +572,14 @@ const std::vector<EvalRequest> &SelfPlaySession::pending() {
     });
     requests.clear();
     requestSides.clear();
+    requestGames.clear();
     owners.clear();
     for (std::size_t i = 0; i < slots.size(); i++) {
         const std::vector<EvalRequest> &r = slots[i]->waiting;
         if (!r.empty()) {
             requests.insert(requests.end(), r.begin(), r.end());
             requestSides.insert(requestSides.end(), r.size(), slots[i]->side);
+            requestGames.insert(requestGames.end(), r.size(), slots[i]->record.gameSeed);
             owners.push_back({static_cast<int>(i), static_cast<int>(r.size())});
         }
     }
@@ -610,6 +613,7 @@ void SelfPlaySession::submit(const std::vector<Evaluation> &results) {
     });
     requests.clear();
     requestSides.clear();
+    requestGames.clear();
     owners.clear();
 }
 
@@ -686,6 +690,7 @@ std::size_t SelfPlaySession::prepare(const EncodingConfig &config) {
     answers.assign(n, Evaluation{});
     served.clear();
     servedSides.clear();
+    servedGames.clear();
     servedFrom.clear();
     std::vector<int> rows, slotsOf;
     for (std::size_t i = 0; i < n; i++) {
@@ -727,6 +732,7 @@ std::size_t SelfPlaySession::prepare(const EncodingConfig &config) {
         if (!hit) {
             served.push_back(r);
             servedSides.push_back(requestSides[i]);
+            servedGames.push_back(requestGames[i]);
             servedFrom.push_back(static_cast<int>(i));
         }
     }

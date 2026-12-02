@@ -171,21 +171,27 @@ class Worker:
             weights = np.array([(1 - self._win_rate(p)) ** 2 for p in paths])
         return weights / weights.sum()
 
-    def _opponent(self) -> tuple[str, Network] | None:
-        """A pool network to play (`--pool-weighting`), and its path; None
-        with an empty pool."""
+    def _drawer(self):
+        """A function drawing a pool network to play (`--pool-weighting`),
+        as (path, network), by the pool and its weights now; None with an
+        empty pool."""
         paths = pool_snapshots(self.args.dir, self.args.pool_size, self.best_steps)
+        # games still playing one that left the pool keep their own reference
         for path in list(self._opponents):
             if path not in paths:
                 del self._opponents[path]
         if not paths:
             return None
-        path = paths[self._pool_rng.choice(len(paths), p=self._pool_weights(paths))]
-        if path not in self._opponents:
-            net = self._network()
-            load_weights(net, torch.load(path, map_location="cpu")["model"])
-            self._opponents[path] = net
-        return path, self._opponents[path]
+        weights = self._pool_weights(paths)
+
+        def draw() -> tuple[str, Network]:
+            path = paths[self._pool_rng.choice(len(paths), p=weights)]
+            if path not in self._opponents:
+                net = self._network()
+                load_weights(net, torch.load(path, map_location="cpu")["model"])
+                self._opponents[path] = net
+            return path, self._opponents[path]
+        return draw
 
     def measures(self, runner: SelfPlay) -> dict:
         """The games' measures for the status line, as the run shows them."""
@@ -219,21 +225,20 @@ class Worker:
         total = self._played["self"] + self._played["pool"]
         if share <= 0 or self._played["pool"] >= share * total:
             return False
-        drawn = self._opponent()
-        if drawn is None:
+        draw = self._drawer()
+        if draw is None:
             return False
-        path, opponent = drawn
-        games, evaluated = runner.play(self.model, opponent, 8)
+        # each pair of games plays one opponent throughout (PoolPlay)
+        games, opponents, evaluated = runner.play(self.model, draw, 8)
         # for training, but not the held-out games or self-play's measures
         outbox.put(("games", pe.records_to_text(games), "", len(games), evaluated))
-        results = self._against.setdefault(path, collections.deque(maxlen=POOL_RESULTS))
-        for g in games:
+        for g, path in zip(games, opponents):
             current = 1 - g.pool_opponent_seat
             result = 0.5 if g.winner < 0 else float(g.winner == current)
             self._pool.append(result)
-            # games in flight when the opponent changed count for the new
-            # one: few, and only at the switch
-            results.append(result)
+            if path is not None:
+                self._against.setdefault(
+                    path, collections.deque(maxlen=POOL_RESULTS)).append(result)
         self._played["pool"] += len(games)
         self.games += len(games)
         return True
