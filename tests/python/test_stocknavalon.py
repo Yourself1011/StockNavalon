@@ -131,6 +131,29 @@ def test_weights_saved_before_the_size_scaled_mean_load_and_play_the_same():
         assert torch.equal(a["policy"], b["policy"]) and torch.equal(a["value"], b["value"])
 
 
+def test_resuming_keeps_the_weight_average_when_layers_were_only_widened():
+    # a checkpoint from before the size-scaled mean (narrower pooled layers)
+    # and before a newer head: the average keeps what it averaged, and only
+    # the new head comes from the training network
+    from stocknavalon.model import load_weights
+    from stocknavalon.run import load_average
+    enc = pe.Encoding()
+    torch.manual_seed(6)
+    trained, averaged = sn.Network(enc, 16, 1), sn.Network(enc, 16, 1)
+    old = lambda net: {k: (v[:, :32].clone() if k in net.pooled_inputs else v)
+                       for k, v in net.state_dict().items() if not k.startswith("turns_left.")}
+    model, average = sn.Network(enc, 16, 1), sn.Network(enc, 16, 1)
+    load_weights(model, old(trained))
+    assert load_average(model, average, old(averaged)) == ["turns_left.weight",
+                                                           "turns_left.bias"]
+    for key in ("value.0.weight", "trunk.0.conv1.weight"):
+        width = averaged.state_dict()[key].shape[1] if key.startswith("trunk") else 32
+        assert torch.equal(average.state_dict()[key][:, :width],
+                           averaged.state_dict()[key][:, :width]), key
+    assert torch.equal(average.state_dict()["turns_left.weight"],
+                       model.state_dict()["turns_left.weight"])
+
+
 def test_a_map_padded_to_a_larger_encoding_is_seen_as_at_its_own_size():
     # pooling over the real tiles, and the padding's activations kept at 0
     # (KataGo's masking): an 11x11 game encoded at 14 gives what it gives at 11
@@ -186,6 +209,36 @@ def test_a_network_made_at_one_map_size_loads_and_plays_at_another():
     assert "belief_pooled.exploration.weight" in load_weights(small, large.state_dict())
     rows = torch.tensor([0, 1])
     assert belief_outputs(a, rows, e14).shape == (2, e14.belief_output_count)
+
+
+def test_a_session_counts_its_decisions_as_they_are_made():
+    # measure.py's rates: decisions and policy targets counted as they're
+    # made, which for finished games are their records' searched moves
+    from stocknavalon.selfplay import SelfPlay
+    enc = pe.Encoding()
+    runner = SelfPlay(enc, torch.device("cpu"),
+                      pe.self_play_config(search=dict(simulations=6, samples=1), max_turns=3,
+                                          quick_simulations=2, full_share=0.5),
+                      parallel=4, seed=6)
+    records, _ = runner.play(sn.Network(enc, channels=16, blocks=1), 4)
+    decisions, targets = runner.decisions
+    assert decisions >= targets > 0
+    # games still playing count too
+    assert targets >= sum(len(r.searched) for r in records)
+
+
+def test_crazy_games_take_the_sizes_in_turn_each_through_every_map_type():
+    from stocknavalon import crazy
+    settings = crazy.Settings(sizes=(11, 14))
+    games = range(4 * len(crazy.MAP_TYPES))
+    seen = [(crazy.map_type_of(settings, g), crazy.map_size_of(settings, g)) for g in games]
+    # a pair shares its type and size; every type meets every size
+    assert all(seen[g] == seen[g + 1] for g in range(0, len(seen), 2))
+    assert set(seen) == {(t, s) for t in crazy.MAP_TYPES for s in (11, 14)}
+    # one type: the sizes alternate by pair
+    one = crazy.Settings(type="lakes", sizes=(11, 14))
+    assert [crazy.map_size_of(one, g) for g in range(8)] == [11, 11, 14, 14] * 2
+    assert crazy.match_encoding(settings).map_size == 14
 
 
 def test_self_play_draws_map_sizes_and_trains_them_padded_to_the_largest():
@@ -388,6 +441,24 @@ def test_gate_stops_once_its_verdict_cannot_change():
     assert not settled(wins(10) + losses(9), 20)
     # too few decided games possible: inconclusive whatever happens
     assert settled(wins(3) + losses(3), 5)
+
+
+def test_fresh_games_are_measured_by_kind_and_shown_on_the_status_line():
+    from types import SimpleNamespace
+    from stocknavalon.run import fresh_kind, pretty
+    game = lambda pool=-1, leader=-1, catch_up=False: SimpleNamespace(
+        pool_opponent_seat=pool, handicap_leader=leader, catch_up=catch_up)
+    assert fresh_kind(game()) == "self"
+    assert fresh_kind(game(pool=1)) == "pool"
+    assert fresh_kind(game(leader=0)) == "handicap"
+    assert fresh_kind(game(leader=0, catch_up=True)) is None
+    line = pretty({"time": "00:00:00", "event": "status", "steps": 1, "steps_per_minute": 1,
+                   "ms_per_step": 1, "training_waited": 0, "games_per_minute": 1,
+                   "positions_per_second": 1,
+                   "fresh": {"value": 0.6, "value_bias": -0.01, "games": 200},
+                   "fresh_pool": {"value": 0.7, "value_bias": -0.12, "games": 40}})
+    assert "fresh games: value 0.600, bias -0.010 (of 200), pool value 0.700, bias -0.120 (of 40)" in line
+    assert "handicap" not in line.split("fresh games")[1]
 
 
 def test_fresh_losses_average_the_latest_games_weighed_by_games():
@@ -886,8 +957,8 @@ def test_self_play_runs_in_a_worker_and_its_games_reach_the_buffer(tmp_path, pro
     assert window["games"] == buffer.game_count + holdout.game_count and window["evaluated"] > 0
     assert 0 <= player.decided_recent() <= 1
     # every game ordinary: all fresh, held-out ones too, taken once
-    assert len(player.take_fresh()) == buffer.game_count + holdout.game_count
-    assert player.take_fresh() == []
+    assert len(player.take_fresh()["self"]) == buffer.game_count + holdout.game_count
+    assert all(games == [] for games in player.take_fresh().values())
 
 
 @pytest.mark.parametrize("follows", ["best", "latest"])

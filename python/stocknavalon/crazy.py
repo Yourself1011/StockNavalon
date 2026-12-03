@@ -7,12 +7,13 @@ does: each step it compares both legal lists and the states, and a game
 stops at its first difference, which is reported and counted for neither
 side.
 
-    python -m stocknavalon.crazy runs/ninth --games 20 --size 11
+    python -m stocknavalon.crazy runs/ninth --games 20 --sizes 11 14
 
 Games come in pairs, as gates' do: both start from the same real game (map
 and tribes), the network in one seat, then the other (crazy.Starts); tribes
 are drawn at random, and with --type any (the default) the map types take
-turns by pair, the results broken down by type. A game still going at
+turns by pair (and the --sizes in turn, each with every type), the results
+broken down by type and size. A game still going at
 --max-turns goes to the side ahead on score. Needs the oracle built
 (cmake --build --preset release) and the game set up (docs/oracle.md).
 """
@@ -179,11 +180,12 @@ MAP_TYPES = [name.lower() for name in pe.MapType.__members__]
 @dataclass
 class Settings:
     """Where the oracle and the game are, and the games' format: `type` a
-    map type, or "any" for each in turn (map_type_of)."""
+    map type, or "any" for each in turn (map_type_of); `sizes` the map sizes,
+    in turn (map_size_of; a single game plays the first)."""
     oracle: str = os.path.join(ROOT, "build", "release", "oracle")
     build: str = os.path.join(ROOT, "game", "current")
     type: str = "any"
-    size: int = 11
+    sizes: tuple[int, ...] = (11,)
     max_turns: int = 50
     history: int = 6
     save: str | None = None  # the real state at each rules difference
@@ -209,12 +211,26 @@ class Outcome:
     failed: bool = False
     # our own code raised during the game (its traceback): neither either
     error: str | None = None
+    map_size: int = 0
 
 
 def map_type_of(settings: Settings, game: int) -> str:
     """Game `game`'s map type: the settings', or with "any" each type in turn
     by pair of games, so both seats play on each."""
     return MAP_TYPES[(game // 2) % len(MAP_TYPES)] if settings.type == "any" else settings.type
+
+
+def map_size_of(settings: Settings, game: int) -> int:
+    """Game `game`'s map size: the sizes in turn by pair of games, each
+    through every map type first when they take turns too."""
+    pair = game // 2
+    rounds = pair // len(MAP_TYPES) if settings.type == "any" else pair
+    return settings.sizes[rounds % len(settings.sizes)]
+
+
+def match_encoding(settings: Settings) -> pe.Encoding:
+    """An encoding for every game of the settings: the largest size."""
+    return pe.Encoding(map_size=max(settings.sizes))
 
 
 class Starts:
@@ -230,7 +246,8 @@ class Starts:
         self._pairs: dict[int, threading.Lock] = {}
         self._saved: dict[int, dict] = {}
 
-    def real(self, pair: int, map_type: str, tribes: list[str]) -> "mirror.RealGame":
+    def real(self, pair: int, map_type: str, size: int,
+             tribes: list[str]) -> "mirror.RealGame":
         """Pair `pair`'s start, in an oracle of its own."""
         s = self.settings
         with self._lock:
@@ -238,7 +255,7 @@ class Starts:
         with lock:
             if pair not in self._saved:
                 preset = mirror.mapstats.PRESETS.get(map_type, map_type)
-                made = mirror.RealGame(s.oracle, s.build, preset, s.size, tribes,
+                made = mirror.RealGame(s.oracle, s.build, preset, size, tribes,
                                        keep_handicaps=True)
                 try:
                     self._saved[pair] = made.ask("save 0")
@@ -251,14 +268,17 @@ class Starts:
 def play_game(model: Network, device: torch.device, search: pe.SearchConfig, seed: int,
               seat: int, settings: Settings, network_beliefs: bool = True,
               gpu_lock=None, map_type: str | None = None, evaluate=None,
-              tribes: list[str] | None = None, start=None) -> Outcome:
-    """One game against Crazy, the network in `seat`, on `map_type` (by
-    default the settings'); its positions evaluated by `evaluate` (a
-    Batcher's, shared with other games), else on its own. `tribes` by
-    default drawn from the seed; `start(map_type, tribes)`, if given, the
-    real game to start from (Starts.real), else a new one."""
+              tribes: list[str] | None = None, start=None,
+              map_size: int | None = None) -> Outcome:
+    """One game against Crazy, the network in `seat`, on `map_type` and
+    `map_size` (by default the settings' type and first size); its positions
+    evaluated by `evaluate` (a Batcher's, shared with other games, on
+    match_encoding), else on its own. `tribes` by default drawn from the
+    seed; `start(map_type, map_size, tribes)`, if given, the real game to
+    start from (Starts.real), else a new one."""
     map_type = map_type or settings.type
-    encoding = pe.Encoding(map_size=settings.size)
+    map_size = map_size or settings.sizes[0]
+    encoding = match_encoding(settings)
     evaluate = evaluate or evaluator(model, device, encoding, gpu_lock)
     rng = random.Random(seed)
     tribes = tribes or rng.sample(mirror.mapstats.TRIBES, 2)
@@ -284,18 +304,18 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
         return command
 
     args = argparse.Namespace(oracle=settings.oracle, build=settings.build, type=map_type,
-                              size=settings.size, history=settings.history, save=settings.save,
+                              size=map_size, history=settings.history, save=settings.save,
                               steps=100000)
     result: dict = {}
     try:
-        real = start(map_type, tribes) if start is not None else None
+        real = start(map_type, map_size, tribes) if start is not None else None
         steps, verdict, detail = mirror.play(args, seed, ai_seats=(1 - seat,), pick=pick,
                                              tribes=tribes, max_turns=settings.max_turns,
                                              result=result, ai_handicap=settings.handicap,
                                              real=real)
     except mirror.OracleFailed as e:
         return Outcome(seed, seat, tribes, map_type, None, False, result.get("turns", 0),
-                       f"oracle failed: {e}", failed=True)
+                       f"oracle failed: {e}", failed=True, map_size=map_size)
     won, decided = None, False
     if verdict.startswith("no differences"):
         if result.get("winner") is not None:
@@ -305,14 +325,14 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
             scores = result["scores"]
             won = scores[seat] > scores[1 - seat]
     return Outcome(seed, seat, tribes, map_type, won, decided, result.get("turns", 0), verdict,
-                   detail)
+                   detail, map_size=map_size)
 
 
 def game_of_match(model: Network, device: torch.device, search: pe.SearchConfig, seed: int,
                   g: int, settings: Settings, network_beliefs: bool, batcher: Batcher,
                   starts: Starts | None = None) -> Outcome:
     """Game `g` of a match (seed + g), its positions evaluated through the
-    match's batcher. Games go in pairs (g // 2): the same map type and
+    match's batcher. Games go in pairs (g // 2): the same map type, size and
     tribes, the network in seat 0 then 1, from the same real start with
     `starts` (else each its own map). A bug of ours
     in it is kept with its traceback (Outcome.error) and the other games go
@@ -321,14 +341,14 @@ def game_of_match(model: Network, device: torch.device, search: pe.SearchConfig,
     try:
         pair = g // 2
         tribes = random.Random(seed + 2 * pair).sample(mirror.mapstats.TRIBES, 2)
-        start = ((lambda map_type, tribes: starts.real(pair, map_type, tribes))
+        start = ((lambda map_type, size, tribes: starts.real(pair, map_type, size, tribes))
                  if starts is not None else None)
         return play_game(model, device, search, seed + g, g % 2, settings, network_beliefs,
                          map_type=map_type_of(settings, g), evaluate=batcher,
-                         tribes=tribes, start=start)
+                         tribes=tribes, start=start, map_size=map_size_of(settings, g))
     except Exception:
         return Outcome(seed + g, g % 2, [], map_type_of(settings, g), None, False, 0, "error",
-                       error=traceback.format_exc())
+                       error=traceback.format_exc(), map_size=map_size_of(settings, g))
     finally:
         batcher.finished()
 
@@ -346,13 +366,14 @@ def match(model: Network, device: torch.device, search: pe.SearchConfig, games: 
     win_rate, captures, was_captured, ...; a game the turn limit ends goes to
     the side ahead on score, but isn't decided), with the games a rules
     difference stopped counted apart, those differences, per map type
-    (by_map) the games played, won and decided, and the games never started
+    (by_map) and size (by_size) the games played, won and decided, and the
+    games never started
     (not_started)."""
     model.eval()
     start = reported = time.time()
     outcomes: list[Outcome] = []
     not_started = 0
-    batcher = Batcher(evaluator(model, device, pe.Encoding(map_size=settings.size), gpu_lock))
+    batcher = Batcher(evaluator(model, device, match_encoding(settings), gpu_lock))
     starts = Starts(settings)
 
     with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
@@ -394,8 +415,20 @@ def match(model: Network, device: torch.device, search: pe.SearchConfig, games: 
             "errors": [o.error for o in errors],
             "not_started": not_started,
             "by_map": by_map(played),
+            "by_size": by_size(played),
             "differences": [asdict(o) for o in outcomes
                             if o.won is None and not o.failed and o.error is None]}
+
+
+def by_size(played: list[Outcome]) -> dict[int, dict[str, int]]:
+    """Per map size, smallest first: games played to the end, won, and
+    decided by a capture."""
+    out = {}
+    for size in sorted({o.map_size for o in played}):
+        games = [o for o in played if o.map_size == size]
+        out[size] = {"games": len(games), "won": sum(o.won for o in games),
+                     "decided": sum(o.decided for o in games)}
+    return out
 
 
 def by_map(played: list[Outcome]) -> dict[str, dict[str, int]]:
@@ -421,7 +454,7 @@ class CrazySeat:
 
     def __init__(self, seat: int, tribes: list[str], seed: int, settings: Settings):
         args = argparse.Namespace(oracle=settings.oracle, build=settings.build,
-                                  type=settings.type, size=settings.size,
+                                  type=settings.type, size=settings.sizes[0],
                                   history=settings.history, save=settings.save)
         self.seat = seat
         self.lockstep = mirror.Lockstep(args, seed, tribes, ai_seats=(seat,))
@@ -492,12 +525,12 @@ def report(g: int, o: Outcome, start: float, wins: int, losses: int,
     else:
         losses += 1
     if o.error is not None:
-        print(f"game {g}, {o.map_type}: an error in our code ({time.time() - start:.0f} s in)\n"
+        print(f"game {g}, {o.map_type} {o.map_size}: an error in our code ({time.time() - start:.0f} s in)\n"
               + o.error, flush=True)
         return wins, losses, stopped
     outcome = ("failed" if o.failed else "stopped" if o.won is None
                else "won" if o.won else "lost")
-    print(f"game {g}, {o.map_type}: network seat {o.seat} ({o.tribes[o.seat]} against "
+    print(f"game {g}, {o.map_type} {o.map_size}: network seat {o.seat} ({o.tribes[o.seat]} against "
           f"{o.tribes[1 - o.seat]}): {outcome} at turn {o.turns}, {o.verdict} "
           f"({time.time() - start:.0f} s in)", flush=True)
     if o.won is None:
@@ -513,7 +546,8 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--type", default="any", choices=["any"] + MAP_TYPES,
                         help="the map type, or any: each in turn by pair of games")
-    parser.add_argument("--size", type=int, default=11)
+    parser.add_argument("--sizes", type=int, nargs="+", default=[11],
+                        help="map sizes, in turn by pair (each with every map type)")
     parser.add_argument("--max-turns", type=int, default=50)
     parser.add_argument("--parallel", type=int, default=12,
                         help="games at a time, an oracle each")
@@ -533,12 +567,13 @@ def main():
     device = torch.device(args.device) if args.device else pick_device()
     model = load(args.checkpoint, device, args.channels, args.blocks)
     search = side_searches(args, 1)[0]
-    settings = Settings(type=args.type, size=args.size, max_turns=args.max_turns, save=args.save,
+    settings = Settings(type=args.type, sizes=tuple(args.sizes), max_turns=args.max_turns,
+                        save=args.save,
                         handicap=args.handicap)
     wins = losses = stopped = 0
     start = time.time()
 
-    batcher = Batcher(evaluator(model, device, pe.Encoding(map_size=settings.size)))
+    batcher = Batcher(evaluator(model, device, match_encoding(settings)))
     starts = Starts(settings)
 
     def one(g: int) -> tuple[int, Outcome]:
@@ -558,8 +593,9 @@ def main():
           f"win rate, 95%), {stopped} stopped by a rules difference, "
           f"{sum(o.failed for o in outcomes)} where the oracle failed, "
           f"{sum(o.error is not None for o in outcomes)} with an error in our code")
-    for t, d in by_map([o for o in outcomes if o.won is not None]).items():
-        print(f"  {t:12s} won {d['won']} of {d['games']} ({d['decided']} decided)")
+    ended = [o for o in outcomes if o.won is not None]
+    for t, d in list(by_map(ended).items()) + list(by_size(ended).items()):
+        print(f"  {str(t):12s} won {d['won']} of {d['games']} ({d['decided']} decided)")
 
 
 if __name__ == "__main__":

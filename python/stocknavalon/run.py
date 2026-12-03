@@ -43,7 +43,7 @@ import torch
 
 import polyengine as pe
 
-from .model import DTYPES, NEWER_HEADS, Network, load_weights, pick_device
+from .model import DTYPES, Network, load_weights, pick_device
 from . import worker
 from .worker import (RECENT_GAMES, pool_snapshots, run_encoding, self_play_settings,
                      snapshot_steps)
@@ -72,6 +72,20 @@ class Window:
 # most this many positions scored a status line, one per game sampled
 FRESH_GAMES = 200
 FRESH_POSITIONS = 512
+# the kinds of games measured apart: ordinary self-play (the calibration
+# measure), the current network's side of opponent-pool games, and handicap
+# games (not catch-up ones), so the value's bias on each shows whether those
+# results pull it one way
+FRESH_KINDS = ("self", "pool", "handicap")
+
+
+def fresh_kind(game: pe.GameRecord) -> str | None:
+    """Which of FRESH_KINDS a self-play game is; None for a catch-up game."""
+    if game.pool_opponent_seat >= 0:
+        return "pool"
+    if game.catch_up:
+        return None
+    return "handicap" if game.handicap_leader >= 0 else "self"
 # the self-play worker process's own CPU threads for torch: its network runs
 # on the GPU, so a few are plenty, and more would compete with the run's
 WORKER_TORCH_THREADS = 2
@@ -113,11 +127,34 @@ def log(run_dir: str, entry: dict[str, Any]):
 _COLOUR = sys.stdout.isatty()
 
 
+def load_average(model: Network, average: Network, weights: dict) -> list[str]:
+    """The weight average from a checkpoint, after the training network
+    (`model`) has its weights: everything it averaged is kept, widened layers
+    included; heads new or reshaped since have no average to keep, and take
+    the training network's weights (the average's own would be other random
+    ones). Returns those heads' keys."""
+    kept: list[str] = []
+    new = [k for k in load_weights(average, weights, kept) if k not in kept]
+    current, averaged = model.state_dict(), average.state_dict()
+    with torch.no_grad():
+        for k in new:
+            averaged[k].copy_(current[k])
+    return new
+
+
 def finite_weights(weights: dict) -> bool:
     """Whether every floating-point tensor in saved weights is finite."""
     return all(
         torch.isfinite(t).all() for t in weights.values() if t.is_floating_point()
     )
+
+
+def _fresh(losses: dict) -> str:
+    """Losses on fresh games, as the status line shows them."""
+    return (f"value {_num(losses.get('value'), 3)}"
+            + (f", bias {losses['value_bias']:+.3f}" if losses.get("value_bias") is not None
+               else "")
+            + f" (of {_num(losses.get('games'))})")
 
 
 def _style(text: str, code: str) -> str:
@@ -217,13 +254,9 @@ def pretty(e: dict[str, Any]) -> str:
             f"loss {_num(losses.get('total'), 3)} "
             f"(policy KL {_num(losses.get('policy_kl'), 3)}, "
             f"value {_num(losses.get('value'), 3)})",
-            f"fresh games: value {_num(fresh.get('value'), 3)}"
-            + (
-                f", bias {fresh['value_bias']:+.3f}"
-                if fresh.get("value_bias") is not None
-                else ""
-            )
-            + f" (of {_num(fresh.get('games'))})",
+            "fresh games: " + _fresh(fresh)
+            + "".join(f", {kind} {_fresh(e[f'fresh_{kind}'])}" for kind in FRESH_KINDS[1:]
+                      if e.get(f"fresh_{kind}")),
         ]
         return f"{when}  {_style('status', '1')}  " + "  |  ".join(parts)
     if kind == "evaluation":
@@ -769,7 +802,6 @@ def parser() -> argparse.ArgumentParser:
         choices=["any"] + crazy.MAP_TYPES,
         help="their map type, or any: each in turn by pair of games, results by type",
     )
-    p.add_argument("--crazy-size", type=int, default=11, help="their map size")
     p.add_argument(
         "--crazy-max-minutes",
         type=float,
@@ -997,10 +1029,7 @@ def main():
         trainer.steps = state["steps"]
         iteration = state["iteration"]
         initialized = state.get("config", {}).get("init") is not None
-        load_weights(trainer.ema, state.get("ema", state["model"]))
-        if any(k.startswith(NEWER_HEADS) for k in fresh):
-            # the average's new heads would start from other random weights
-            trainer.ema.load_state_dict(model.state_dict())
+        load_average(model, trainer.ema, state.get("ema", state["model"]))
     elif args.init or os.path.exists(os.path.join(args.dir, "best.pt")):
         # --init's weights; or, a run with a best network but no checkpoint
         # (stopped before its first), from that best network rather than a
@@ -1249,7 +1278,7 @@ def main():
     )
     began = last_log = last_checkpoint = time.perf_counter()
     window = Window()
-    fresh_losses = FreshLosses()
+    fresh_losses = {kind: FreshLosses() for kind in FRESH_KINDS}
     try:
         while time.perf_counter() - began < args.minutes * 60:
             if player.error is not None:
@@ -1333,24 +1362,27 @@ def main():
                 # why training is idle, before it has enough to train on
                 if buffer.positions < args.min_positions:
                     entry["filling"] = [buffer.positions, args.min_positions]
-                fresh = player.take_fresh()
-                if fresh:
+                for kind, fresh in player.take_fresh().items():
                     scored = pe.ReplayBuffer(10**9)
                     scored.add(fresh)
                     if scored.positions:
                         # wins only and every weight 1: the real objective,
-                        # whatever the training targets are blended with
+                        # whatever the training targets are blended with;
+                        # positions with a policy target, so in pool games
+                        # the current network's side
                         examples = scored.sample_examples(
                             encoding,
                             min(FRESH_POSITIONS, scored.positions),
                             trainer.steps,
                             per_game=1,
                         )
-                        fresh_losses.add(
+                        fresh_losses[kind].add(
                             len(fresh),
                             heldout_losses(model, device, examples, gpu_lock),
                         )
-                entry["fresh"] = fresh_losses.mean()
+                entry["fresh"] = fresh_losses["self"].mean()
+                for kind in FRESH_KINDS[1:]:
+                    entry[f"fresh_{kind}"] = fresh_losses[kind].mean()
                 log(args.dir, entry)
                 window = Window()
                 last_log = now
@@ -1414,8 +1446,9 @@ def main():
 
 class FreshLosses:
     """The network's losses on fresh games, a measure of how training goes
-    besides the gates: each status line, on the ordinary self-play games
-    that came in since the last (pure win targets, every weight 1), averaged
+    besides the gates: each status line, on one kind of self-play game
+    (FRESH_KINDS) that came in since the last (pure win targets, every
+    weight 1), averaged
     over the latest FRESH_GAMES games, each line's weighed by its games.
     They went into the buffer at most a status line before, so training has
     seen next to none of their positions; and they're the network's own
@@ -1555,9 +1588,9 @@ class SelfPlayThread(threading.Thread):
         self.error = None
         self._lock = threading.Lock()
         self._window = {"games": 0, "evaluated": 0}
-        # the ordinary games come in since the run last took them
+        # the games come in since the run last took them, by kind
         # (take_fresh), for the losses on fresh games
-        self._fresh: list[pe.GameRecord] = []
+        self._fresh: dict[str, list[pe.GameRecord]] = {kind: [] for kind in FRESH_KINDS}
         self._fog_share = None
         # the worker's latest measures (Worker.measures), and its time and
         # cache totals at the last status line
@@ -1649,16 +1682,16 @@ class SelfPlayThread(threading.Thread):
             self._window["games"] += games
             self._window["evaluated"] += evaluated
             self.totals["games"] += games
-            self._fresh += [
-                g
-                for g in kept_games + held_games
-                if g.handicap_leader < 0 and not g.catch_up and g.pool_opponent_seat < 0
-            ]
+            for g in kept_games + held_games:
+                kind = fresh_kind(g)
+                if kind is not None:
+                    self._fresh[kind].append(g)
 
-    def take_fresh(self) -> list[pe.GameRecord]:
-        """The ordinary self-play games come in since the last call."""
+    def take_fresh(self) -> dict[str, list[pe.GameRecord]]:
+        """The self-play games come in since the last call, by kind
+        (fresh_kind)."""
         with self._lock:
-            fresh, self._fresh = self._fresh, []
+            fresh, self._fresh = self._fresh, {kind: [] for kind in FRESH_KINDS}
         return fresh
 
     def run(self):
@@ -2117,7 +2150,7 @@ class EvaluationThread(threading.Thread):
         saved in crazy/)."""
         settings = crazy.Settings(
             type=self.args.crazy_type,
-            size=self.args.crazy_size,
+            sizes=tuple(self.args.map_sizes),
             max_turns=self.args.crazy_max_turns,
             save=os.path.join(self.args.dir, "crazy"),
         )

@@ -207,13 +207,15 @@ def fit_counts(t: torch.Tensor, size: int, fill: float, dim: int = 1) -> torch.T
     return torch.cat([t, t.new_full(shape, fill)], dim=dim)
 
 
-def load_weights(model: nn.Module, weights: dict) -> list[str]:
+def load_weights(model: nn.Module, weights: dict, widened_out: list | None = None) -> list[str]:
     """Loads saved weights, allowing only the heads in NEWER_HEADS to be
     missing or a different shape (the unexplored head gained AquaCrop,
     encoding version 16; those weights are dropped and relearned) and the
     layers in WIDER_INPUTS and the network's pooled_inputs to have fewer
     inputs, and the AREA_COUNT_HEADS to be made at another map size. Returns
-    the keys not loaded as they are: missing, reshaped, or widened."""
+    the keys not loaded as they are: missing, reshaped, or widened; those
+    only widened or resized (their saved weights kept) also go into
+    `widened_out` if given."""
     weights = dict(weights)
     current = model.state_dict()
     widened = []
@@ -244,6 +246,8 @@ def load_weights(model: nn.Module, weights: dict) -> list[str]:
     if wrong or unexpected:
         raise RuntimeError(f"Weights don't fit the network: missing {wrong}, "
                            f"unexpected {list(unexpected)}")
+    if widened_out is not None:
+        widened_out.extend(dict.fromkeys(widened))
     return list(dict.fromkeys(list(missing) + widened))
 
 

@@ -1055,6 +1055,14 @@ void bindSearch(nb::module_ &m) {
             },
             "(lookups, hits) of the evaluation cache since the last call.")
         .def(
+            "decision_stats",
+            [](SelfPlaySession &s) {
+                SelfPlaySession::DecisionStats d = s.takeDecisionStats();
+                return std::make_tuple(d.decisions, d.targets);
+            },
+            "(decisions searched, those recorded with a policy target) since the last "
+            "call, games still playing included.")
+        .def(
             "depth_stats",
             [](const SelfPlaySession &s) {
                 nb::list out;

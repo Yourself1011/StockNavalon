@@ -1599,6 +1599,11 @@ class SelfPlaySession:
     def cache_stats(self) -> tuple[int, int]:
         """(lookups, hits) of the evaluation cache since the last call."""
 
+    def decision_stats(self) -> tuple[int, int]:
+        """
+        (decisions searched, those recorded with a policy target) since the last call, games still playing included.
+        """
+
     def depth_stats(self) -> list:
         """
         Per side: simulations so far, their mean depth in moves below the root (a sampled turn is one), the share that reached the opponent's turn, their mean turn changes (turn search reaches further), the network evaluations asked for, and with transpositions the positions found already in the tree (merged) and new (made), with merged's share as transposition_hits.

@@ -417,6 +417,8 @@ void SelfPlaySession::advance(Slot &slot) {
             move.command = game.legalCommands().front();
             move.visits.clear();
         }
+        decisionCount++;
+        targetCount += !move.visits.empty();
         noteCombat(slot, move.command);
         slot.lastPlayed = move.command;
         slot.lastTurn = game.turn;

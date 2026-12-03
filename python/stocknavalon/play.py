@@ -158,7 +158,7 @@ def start_crazy(seat: int, rest: list[str], save: str) -> crazy.CrazySeat:
     if len(tribes) != 2:
         raise SystemExit("--crazy plays two-player games")
     return crazy.CrazySeat(seat, tribes, seed,
-                           crazy.Settings(type=map_type, size=size, save=save))
+                           crazy.Settings(type=map_type, sizes=(size,), save=save))
 
 if __name__ == "__main__":
     main()

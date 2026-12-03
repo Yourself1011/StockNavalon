@@ -195,6 +195,9 @@ class SelfPlay:
         self.times = dict.fromkeys(TIMES, 0.0)
         # the evaluation cache's lookups and hits, running totals
         self.cache = [0, 0]
+        # decisions searched and those with a policy target, running totals
+        # (games still playing included)
+        self.decisions = [0, 0]
 
     def clear_caches(self):
         """Forget cached evaluations: for a new network."""
@@ -233,6 +236,9 @@ class SelfPlay:
             lookups, hits = session.cache_stats()
             self.cache[0] += lookups
             self.cache[1] += hits
+            decisions, targets = session.decision_stats()
+            self.decisions[0] += decisions
+            self.decisions[1] += targets
             records.extend(session.take_finished())
             now = time.perf_counter()
             if progress is not None and now - reported >= progress_seconds:

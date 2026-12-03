@@ -248,6 +248,15 @@ class SelfPlaySession {
         std::int64_t lookups = 0, hits = 0;
     };
     CacheStats takeCacheStats() { return std::exchange(cacheStats, {}); }
+    // decisions searched, and those recorded with a policy target, since the
+    // last call: games still playing count too, so the rate is steady long
+    // before the first games finish
+    struct DecisionStats {
+        std::int64_t decisions = 0, targets = 0;
+    };
+    DecisionStats takeDecisionStats() {
+        return {decisionCount.exchange(0), targetCount.exchange(0)};
+    }
     // the games finished since the last call
     std::vector<GameRecord> takeFinished();
     int finishedGames() const { return finished; }
@@ -317,6 +326,7 @@ class SelfPlaySession {
     std::vector<char> answered;
     std::vector<Evaluation> answers;
     CacheStats cacheStats;
+    std::atomic<std::int64_t> decisionCount{0}, targetCount{0};
 
     void startGame(Slot &slot);
     void noteEconomy(Slot &slot);
