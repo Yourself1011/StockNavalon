@@ -34,6 +34,7 @@ from .model import load_weights, pick_device
 from .run import make_trainer, parser, run_city_weight, run_learning_rate
 from .train import heldout_losses, reanalyse
 from .versus import load_side
+from .worker import records_encoding
 
 SHOWN = ("total", "policy", "policy_kl", "value", "value_bias", "short_term_value")
 
@@ -59,7 +60,6 @@ def main():
     out = args.out or os.path.join(args.dir, "offline")
     os.makedirs(out, exist_ok=True)
     device = torch.device(args.device) if args.device else pick_device()
-    encoding = pe.Encoding()
     print(f"device: {device}", flush=True)
 
     # the data: every network gets its own buffer of the same games (each
@@ -67,6 +67,7 @@ def main():
     games = pe.load_records(os.path.join(args.dir, "records.txt"))
     held = [r for r in pe.load_records(os.path.join(args.dir, "holdout.txt"))
             if r.pool_opponent_seat < 0 and r.handicap_leader < 0 and not r.catch_up]
+    encoding = records_encoding(games + held)
     holdout = pe.ReplayBuffer(10_000_000)
     holdout.add(held[-args.heldout_games:])
     examples = holdout.sample_examples(encoding, args.heldout_positions, 0, per_game=1)

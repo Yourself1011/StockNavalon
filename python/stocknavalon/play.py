@@ -110,7 +110,8 @@ def main():
 
     device = torch.device(args.device) if args.device else pick_device()
     model = load(args.checkpoint, device, args.channels, args.blocks)
-    encoding = pe.Encoding()
+    # an encoding of the game's map size
+    encoding = pe.Encoding(map_size=cli_game(rest)[2])
 
     evaluate = crazy.evaluator(model, device, encoding)
 
@@ -138,9 +139,9 @@ def main():
     sys.exit(code)
 
 
-def start_crazy(seat: int, rest: list[str], save: str) -> crazy.CrazySeat:
-    """The Crazy seat for the CLI's arguments: the map type and tribes
-    (positional), --size and --seed."""
+def cli_game(rest: list[str]) -> tuple[str, list[str], int, int]:
+    """The game the CLI's arguments ask for: the map type and tribes
+    (positional), --size and --seed, with the CLI's defaults."""
     cli = argparse.ArgumentParser(add_help=False)
     cli.add_argument("positional", nargs="*")
     cli.add_argument("--size", type=int, default=14)
@@ -148,10 +149,16 @@ def start_crazy(seat: int, rest: list[str], save: str) -> crazy.CrazySeat:
     known, _ = cli.parse_known_args(rest)
     map_type = (known.positional or ["lakes"])[0].lower()
     tribes = [t.lower() for t in known.positional[1:]] or ["imperius", "bardur"]
+    return map_type, tribes, known.size, known.seed
+
+
+def start_crazy(seat: int, rest: list[str], save: str) -> crazy.CrazySeat:
+    """The Crazy seat for the CLI's arguments (cli_game)."""
+    map_type, tribes, size, seed = cli_game(rest)
     if len(tribes) != 2:
         raise SystemExit("--crazy plays two-player games")
-    return crazy.CrazySeat(seat, tribes, known.seed,
-                           crazy.Settings(type=map_type, size=known.size, save=save))
+    return crazy.CrazySeat(seat, tribes, seed,
+                           crazy.Settings(type=map_type, size=size, save=save))
 
 if __name__ == "__main__":
     main()

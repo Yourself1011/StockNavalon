@@ -30,6 +30,7 @@ import polyengine as pe
 
 from .model import Network
 from .versus import load_side
+from .worker import records_encoding
 
 FREE = (pe.ImprovementType.VILLAGE, pe.ImprovementType.RUIN)
 UNIT_COMMANDS = {pe.CommandType.MOVE, pe.CommandType.ATTACK, pe.CommandType.RECOVER,
@@ -158,10 +159,10 @@ def main():
     args = parser.parse_args()
     torch.set_num_threads(args.threads)
 
-    encoding = pe.Encoding()
     records = [r for r in pe.load_records(os.path.join(args.run, "holdout.txt"))
                if r.pool_opponent_seat < 0 and r.handicap_leader < 0 and not r.catch_up]
     records = records[-args.games:]
+    encoding = records_encoding(records)
     maps = collections.Counter(str(r.map_type).split(".")[-1].lower() for r in records)
     print(f"{len(records)} held-out games: " + ", ".join(f"{k} {v}" for k, v in sorted(maps.items())))
     turns, idle, after, decisions, slots = examine(records, encoding)

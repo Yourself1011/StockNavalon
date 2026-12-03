@@ -342,17 +342,18 @@ def searcher(model, device, search: pe.SearchConfig, network_beliefs: bool = Tru
     """pick(game): the search's move on our game, a legal one (as the Crazy
     matches pick, crazy.play_game); pick.last_value its value of the
     position, for the player to move."""
-    encoding = pe.Encoding()
-    evaluate = crazy.evaluator(model, device, encoding)
     moves = [0]
     # beliefs once a turn and tree reuse, as self-play searches: one
-    # DecisionSearch a game (its game object, which the session keeps)
-    current: list = [None, None]
+    # DecisionSearch a game (its game object, which the session keeps), and
+    # an encoding of its map's size
+    current: list = [None, None, None, None]
 
     def pick(game: pe.Game) -> pe.Command:
         if current[0] is not game:
-            current[:] = [game, pe.DecisionSearch()]
-        decisions = current[1]
+            encoding = pe.Encoding(map_size=game.size)
+            current[:] = [game, pe.DecisionSearch(), encoding,
+                          crazy.evaluator(model, device, encoding)]
+        _, decisions, encoding, evaluate = current
         found = decisions.search(game, encoding, evaluate, search,
                                  network_beliefs=network_beliefs, seed=moves[0])
         moves[0] += 1
@@ -433,8 +434,7 @@ class Watcher:
         self.steps = steps
         self.display = display
         self.network_beliefs, self.shown = network_beliefs, shown
-        self.encoding = pe.Encoding()
-        self.evaluate = crazy.evaluator(model, device, self.encoding)
+        self.encoding = self.evaluate = None
         self.next = 0
         self.heads = None
 
@@ -447,6 +447,12 @@ class Watcher:
         return self.next < len(self.steps)
 
     @torch.no_grad()
+    def _fit(self, game: pe.Game):
+        """An encoding of the game's map size (the app's games can be any)."""
+        if self.encoding is None or self.encoding.map_size != game.size:
+            self.encoding = pe.Encoding(map_size=game.size)
+            self.evaluate = crazy.evaluator(self.model, self.device, self.encoding)
+
     def _heads(self, game: pe.Game) -> tuple[float, float]:
         """The network's predicted final score lead (in points) and turns
         left, for the player to move, from their view."""
@@ -459,6 +465,7 @@ class Watcher:
 
     def step(self, player: Player):
         game = player.session.game
+        self._fit(game)
         k = self.next
         self.next += 1
         if self.heads is None:

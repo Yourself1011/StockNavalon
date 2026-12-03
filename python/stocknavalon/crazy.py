@@ -258,7 +258,7 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
     default drawn from the seed; `start(map_type, tribes)`, if given, the
     real game to start from (Starts.real), else a new one."""
     map_type = map_type or settings.type
-    encoding = pe.Encoding()
+    encoding = pe.Encoding(map_size=settings.size)
     evaluate = evaluate or evaluator(model, device, encoding, gpu_lock)
     rng = random.Random(seed)
     tribes = tribes or rng.sample(mirror.mapstats.TRIBES, 2)
@@ -352,7 +352,7 @@ def match(model: Network, device: torch.device, search: pe.SearchConfig, games: 
     start = reported = time.time()
     outcomes: list[Outcome] = []
     not_started = 0
-    batcher = Batcher(evaluator(model, device, pe.Encoding(), gpu_lock))
+    batcher = Batcher(evaluator(model, device, pe.Encoding(map_size=settings.size), gpu_lock))
     starts = Starts(settings)
 
     with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
@@ -538,7 +538,7 @@ def main():
     wins = losses = stopped = 0
     start = time.time()
 
-    batcher = Batcher(evaluator(model, device, pe.Encoding()))
+    batcher = Batcher(evaluator(model, device, pe.Encoding(map_size=settings.size)))
     starts = Starts(settings)
 
     def one(g: int) -> tuple[int, Outcome]:

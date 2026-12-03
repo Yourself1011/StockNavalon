@@ -12,12 +12,16 @@
 #include <thread>
 
 namespace {
-// a new game's setup: a Tiny map of a random type, two random tribes
+// a new game's setup: a map of a random type and size, two random tribes
 GameRecord newRecord(const SelfPlayConfig &config, std::mt19937_64 &rng) {
     GameRecord record;
     std::uniform_int_distribution<int> tribe(0, TribeTypes::TRIBE_SIZE - 1);
     std::uniform_int_distribution<int> type(0, MapTypes::MAP_TYPE_SIZE - 1);
-    record.map.size = config.mapSize;
+    record.map.size =
+        config.mapSizes.empty()
+            ? config.mapSize
+            : config.mapSizes[std::uniform_int_distribution<std::size_t>(
+                  0, config.mapSizes.size() - 1)(rng)];
     record.map.type =
         config.mapTypes.empty()
             ? static_cast<MapTypes::MapType>(type(rng))

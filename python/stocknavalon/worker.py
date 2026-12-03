@@ -51,12 +51,25 @@ POOL_RESULTS = 50
 # what self-play plays with --self-play latest: the training network's average
 SELF_PLAY_FILE = "selfplay.pt"
 
+def records_encoding(records) -> pe.Encoding:
+    """An encoding that fits every one of these games' maps (at least the
+    default size)."""
+    return pe.Encoding(map_size=max([pe.Encoding().map_size] + [r.map_size for r in records]))
+
+
+def run_encoding(args: argparse.Namespace) -> pe.Encoding:
+    """The run's encoding: its largest map size (--map-sizes), smaller maps
+    padded."""
+    return pe.Encoding(map_size=max(args.map_sizes))
+
+
 def self_play_settings(args: argparse.Namespace, fog_share: float) -> pe.SelfPlayConfig:
     """Self-play's settings from the run's flags (also the bootstrap's, with
     the score evaluator, and the opponent pool's)."""
     return pe.self_play_config(
         search=search_config(args, root_noise=True),
         max_turns=args.max_turns,
+        map_sizes=list(args.map_sizes),
         stall_turns=args.stall_turns,
         fog_share=fog_share,
         network_beliefs=args.network_beliefs,
@@ -109,7 +122,7 @@ class Worker:
                  gpu_lock=None):
         self.args, self.seed = args, seed
         self.device = torch.device(args.device) if args.device else pick_device()
-        self.encoding = pe.Encoding()
+        self.encoding = run_encoding(args)
         self.gpu_lock = gpu_lock
         # the network to play: the best, or with --self-play latest the
         # training network's average the run keeps there

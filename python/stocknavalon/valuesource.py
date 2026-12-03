@@ -25,6 +25,7 @@ import polyengine as pe
 from .crazy import evaluator
 from .model import DTYPES, as_input, pick_device
 from .play import load
+from .worker import records_encoding
 
 PHASES = [(0, 10), (10, 25), (25, 1000)]
 
@@ -106,9 +107,9 @@ def main():
     model = load(args.network or args.run, device, args.channels, args.blocks).eval()
     if device.type != "cpu":
         model = model.to(DTYPES[args.dtype])
-    encoding = pe.Encoding()
-    evaluate = evaluator(model, device, encoding)
     records = pe.load_records(os.path.join(args.run, "holdout.txt"))
+    encoding = records_encoding(records)
+    evaluate = evaluator(model, device, encoding)
     sample = positions(records, args.positions, args.seed)
     print(f"{len(sample)} turn starts from {len(records)} held-out games, "
           f"{args.evaluations} evaluations a search", flush=True)

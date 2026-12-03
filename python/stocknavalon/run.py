@@ -45,7 +45,8 @@ import polyengine as pe
 
 from .model import DTYPES, NEWER_HEADS, Network, load_weights, pick_device
 from . import worker
-from .worker import RECENT_GAMES, pool_snapshots, self_play_settings, snapshot_steps
+from .worker import (RECENT_GAMES, pool_snapshots, run_encoding, self_play_settings,
+                     snapshot_steps)
 from .settings import add_search_arguments, search_config
 from .evaluate import gate_settled, gate_verdict, match
 from . import crazy
@@ -665,6 +666,15 @@ def parser() -> argparse.ArgumentParser:
         help="games stop here at the latest (truncated, not drawn)",
     )
     p.add_argument(
+        "--map-sizes",
+        type=int,
+        nargs="+",
+        default=[11],
+        help="the map sizes self-play and gates draw from, evenly; positions "
+        "are encoded at the largest, smaller maps padded (the network pools "
+        "over the real tiles alone)",
+    )
+    p.add_argument(
         "--fog-share",
         type=lambda v: None if v == "schedule" else float(v),
         default=None,
@@ -942,7 +952,7 @@ def main():
     records_path = os.path.join(args.dir, "records.txt")
     checkpoint_path = os.path.join(args.dir, "checkpoint.pt")
     device = torch.device(args.device) if args.device else pick_device()
-    encoding = pe.Encoding()
+    encoding = run_encoding(args)
 
     trainer = make_trainer(args, encoding, device)
     model = trainer.model
@@ -1865,6 +1875,7 @@ class EvaluationThread(threading.Thread):
             parallel=games if gate else 32,
             search=search_config(self.args, simulations=self.args.eval_simulations),
             max_turns=self.args.gate_max_turns if gate else self.args.max_turns,
+            map_sizes=self.args.map_sizes,
             stall_turns=self.args.stall_turns,
             fog_share=fog_share,
             # the belief heads only train once there's fog in

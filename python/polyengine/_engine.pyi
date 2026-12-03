@@ -1208,6 +1208,15 @@ class SelfPlayConfig:
     def map_size(self, arg: int, /) -> None: ...
 
     @property
+    def map_sizes(self) -> list[int]:
+        """
+        the map sizes games are drawn from, evenly; empty for map_size alone (the encoding's map size must be at least the largest)
+        """
+
+    @map_sizes.setter
+    def map_sizes(self, arg: Sequence[int], /) -> None: ...
+
+    @property
     def max_turns(self) -> int: ...
 
     @max_turns.setter
@@ -1786,6 +1795,8 @@ MAP_TYPE_COUNT: int = 6
 OPENING_CHANGES: int = 6
 
 SLOTS_PER_TILE: int = 218
+
+ON_MAP_PLANE: int = 0
 
 STAR_COMPONENTS: int = 3
 

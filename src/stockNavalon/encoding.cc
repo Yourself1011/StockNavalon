@@ -20,7 +20,7 @@ struct Layout {
     int players;
 
     // board
-    static constexpr int ON_MAP = 0, EXPLORED = 1, TERRAIN = 2, RESOURCE = 7,
+    static constexpr int ON_MAP = ON_MAP_PLANE, EXPLORED = 1, TERRAIN = 2, RESOURCE = 7,
                          ROAD = 13, BUILDING = 14, LEVEL = 36, COUNTDOWN = 37,
                          CLIMATE = 38,
                          BOARD_END = CLIMATE + TribeTypes::TRIBE_SIZE;

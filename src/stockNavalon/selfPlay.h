@@ -28,6 +28,9 @@ struct SelfPlayConfig {
                         .rootNoise = true};
     // Tiny maps, of every type, with random tribes
     int mapSize = 11;
+    // the map sizes games are drawn from, evenly; empty for mapSize alone
+    // (the encoding's map size must be at least the largest)
+    std::vector<int> mapSizes;
     // Weak players may never finish a game, so games stop here; such a game
     // is truncated, not drawn: its value target is each seat's last search
     // value (GameRecord::finalValues)

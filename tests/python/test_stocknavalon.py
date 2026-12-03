@@ -23,10 +23,22 @@ def buffer():
     return buf
 
 
+def on_map(planes: torch.Tensor, size: int | None = None) -> torch.Tensor:
+    """Random planes with the map's real tiles marked: the top-left `size`
+    square (all of it by default), the rest padding at 0."""
+    size = size or planes.shape[-1]
+    planes[:, :, size:] = 0
+    planes[:, :, :, size:] = 0
+    planes[:, pe.ON_MAP_PLANE] = 0
+    planes[:, pe.ON_MAP_PLANE, :size, :size] = 1
+    return planes
+
+
 def test_network_shapes():
     enc = pe.Encoding()
     model = sn.Network(enc, channels=16, blocks=2)
     planes = torch.zeros(3, enc.plane_count, 11, 11)
+    planes[:, pe.ON_MAP_PLANE] = 1
     globals_ = torch.zeros(3, enc.global_count)
     out = model(planes, globals_)
     assert out["policy"].shape == (3, enc.action_count)
@@ -47,7 +59,7 @@ def test_weights_saved_before_the_global_vector_grew_load_and_play_the_same():
     saved["globals.weight"] = saved["globals.weight"][:, :-new_inputs].clone()
     model = sn.Network(enc, channels=16, blocks=2).eval()
     assert load_weights(model, saved) == ["globals.weight"]
-    planes = torch.randn(2, enc.plane_count, 11, 11)
+    planes = on_map(torch.randn(2, enc.plane_count, 11, 11))
     globals_ = torch.randn(2, enc.global_count)
     with torch.no_grad():
         a, b = old(planes, globals_), model(planes, globals_)
@@ -65,7 +77,7 @@ def test_weights_saved_before_the_shore_planes_load_and_play_the_same():
     saved["stem.weight"] = saved["stem.weight"][:, :-2].clone()
     model = sn.Network(enc, channels=16, blocks=2).eval()
     assert load_weights(model, saved) == ["stem.weight"]
-    planes = torch.randn(2, enc.plane_count, 11, 11)
+    planes = on_map(torch.randn(2, enc.plane_count, 11, 11))
     globals_ = torch.randn(2, enc.global_count)
     with torch.no_grad():
         a, b = old(planes, globals_), model(planes, globals_)
@@ -88,11 +100,112 @@ def test_weights_saved_before_aquacrop_load_and_play_the_same():
     model = sn.Network(enc, channels=16, blocks=2).eval()
     assert sorted(load_weights(model, saved)) == ["stem.weight", "unexplored.bias",
                                                   "unexplored.weight"]
-    planes = torch.randn(2, enc.plane_count, 11, 11)
+    planes = on_map(torch.randn(2, enc.plane_count, 11, 11))
     globals_ = torch.randn(2, enc.global_count)
     with torch.no_grad():
         a, b = old(planes, globals_), model(planes, globals_)
     assert torch.equal(a["policy"], b["policy"]) and torch.equal(a["value"], b["value"])
+
+
+def test_weights_saved_before_the_size_scaled_mean_load_and_play_the_same():
+    # the layers reading the pooled board gained the size-scaled mean (0 at
+    # 11x11): saved networks get zeros for it and compute what they did, at
+    # any size
+    from stocknavalon.model import POOLED, load_weights
+    enc = pe.Encoding(map_size=14)
+    torch.manual_seed(3)
+    old = sn.Network(enc, channels=16, blocks=2).eval()
+    saved = old.state_dict()
+    for key in old.pooled_inputs:
+        with torch.no_grad():
+            old.state_dict()[key][:, 2 * 16:] = 0
+        saved[key] = saved[key][:, :2 * 16].clone()
+    assert POOLED == 3
+    model = sn.Network(enc, channels=16, blocks=2).eval()
+    assert sorted(load_weights(model, saved)) == sorted(old.pooled_inputs)
+    for size in (11, 14):
+        planes = on_map(torch.randn(2, enc.plane_count, 14, 14), size)
+        globals_ = torch.randn(2, enc.global_count)
+        with torch.no_grad():
+            a, b = old(planes, globals_), model(planes, globals_)
+        assert torch.equal(a["policy"], b["policy"]) and torch.equal(a["value"], b["value"])
+
+
+def test_a_map_padded_to_a_larger_encoding_is_seen_as_at_its_own_size():
+    # pooling over the real tiles, and the padding's activations kept at 0
+    # (KataGo's masking): an 11x11 game encoded at 14 gives what it gives at 11
+    torch.manual_seed(4)
+    e11, e14 = pe.Encoding(), pe.Encoding(map_size=14)
+    model = sn.Network(e11, channels=16, blocks=3).eval()
+    with torch.no_grad():
+        for m in model.modules():
+            if isinstance(m, torch.nn.BatchNorm2d):
+                m.running_mean.uniform_(-0.5, 0.5)
+                m.running_var.uniform_(0.5, 2.0)
+    games = pe.play_games(pe.self_play_config(search=dict(simulations=6, samples=1), max_turns=4),
+                          2, seed=4, threads=1)
+    p11, g11, p14, g14 = [], [], [], []
+    for r in games:
+        game = r.start()
+        for c in r.commands[:12]:
+            for enc, planes, globals_ in ((e11, p11, g11), (e14, p14, g14)):
+                x, y = enc.encode_state(game, game.current_player)
+                planes.append(x)
+                globals_.append(y)
+            game.apply(c)
+    with torch.no_grad():
+        small = model(torch.from_numpy(np.stack(p11)), torch.from_numpy(np.stack(g11)))
+        large = model(torch.from_numpy(np.stack(p14)), torch.from_numpy(np.stack(g14)))
+    for name in ("value", "score_end", "turns_left", "tribe", "techs"):
+        assert torch.allclose(small[name], large[name], atol=1e-4), name
+    slots = pe.SLOTS_PER_TILE
+    tiles = large["policy"][:, :slots * 196].reshape(-1, slots, 14, 14)[:, :, :11, :11]
+    assert torch.allclose(small["policy"][:, :slots * 121].reshape(-1, slots, 11, 11), tiles,
+                          atol=1e-4)
+    assert torch.allclose(small["policy"][:, slots * 121:], large["policy"][:, slots * 196:],
+                          atol=1e-4)
+
+
+def test_a_network_made_at_one_map_size_loads_and_plays_at_another():
+    # the explored-tile count head is sized by the encoding: cut or padded
+    # (counts it never had start out impossible) on load and at play
+    from stocknavalon.model import UNSEEN_COUNT_LOGIT, belief_outputs, load_weights
+    torch.manual_seed(5)
+    e11, e14 = pe.Encoding(), pe.Encoding(map_size=14)
+    small = sn.Network(e11, channels=16, blocks=1).eval()
+    large = sn.Network(e14, channels=16, blocks=1).eval()
+    assert "belief_pooled.exploration.weight" in load_weights(large, small.state_dict())
+    planes = on_map(torch.randn(2, e14.plane_count, 14, 14), 11)
+    globals_ = torch.randn(2, e14.global_count)
+    with torch.no_grad():
+        a, b = small(planes, globals_), large(planes, globals_)
+    assert torch.allclose(a["value"], b["value"])
+    assert torch.allclose(b["exploration"][..., :122], a["exploration"])
+    assert torch.all(b["exploration"][..., 122:] == UNSEEN_COUNT_LOGIT)
+    # back down, and the small one playing at the larger encoding
+    assert "belief_pooled.exploration.weight" in load_weights(small, large.state_dict())
+    rows = torch.tensor([0, 1])
+    assert belief_outputs(a, rows, e14).shape == (2, e14.belief_output_count)
+
+
+def test_self_play_draws_map_sizes_and_trains_them_padded_to_the_largest():
+    config = pe.self_play_config(search=dict(simulations=6, samples=1), max_turns=3,
+                                 map_sizes=[11, 14], paired=True)
+    games = pe.play_games(config, 8, seed=5, threads=2)
+    assert {r.map_size for r in games} == {11, 14}
+    # a pair's two games share their map
+    by_seed = {}
+    for r in games:
+        by_seed.setdefault(r.game_seed, set()).add(r.map_size)
+    assert all(len(sizes) == 1 for sizes in by_seed.values())
+    buf = pe.ReplayBuffer(100_000)
+    buf.add(games)
+    enc = pe.Encoding(map_size=14)
+    examples = buf.sample_examples(enc, 32, 0, per_game=1, augment=True)
+    model = sn.Network(enc, channels=16, blocks=1)
+    result = losses(model, model(*[torch.from_numpy(examples[k]) for k in ("planes", "globals")]),
+                    to_device(examples, torch.device("cpu")))
+    assert all(math.isfinite(v.item()) for v in result.values())
 
 
 def test_losses_are_finite_and_fall_on_a_fixed_batch(buffer):

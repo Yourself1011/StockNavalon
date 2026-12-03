@@ -805,6 +805,9 @@ void bindConfigs(nb::module_ &m) {
             },
             "per side, a whole search instead of `search` (None: `search`)")
         .def_rw("map_size", &SelfPlayConfig::mapSize)
+        .def_rw("map_sizes", &SelfPlayConfig::mapSizes,
+                "the map sizes games are drawn from, evenly; empty for map_size "
+                "alone (the encoding's map size must be at least the largest)")
         .def_rw("max_turns", &SelfPlayConfig::maxTurns)
         .def_rw("stall_turns", &SelfPlayConfig::stallTurns)
         .def_rw("fog_share", &SelfPlayConfig::fogShare)
@@ -1684,6 +1687,7 @@ void bindEncoding(nb::module_ &m) {
     m.attr("OPENING_CHANGES") = OPENING_CHANGES;
     // command slots per tile; the global slots come after them
     m.attr("SLOTS_PER_TILE") = EncodingSlots::PER_TILE;
+    m.attr("ON_MAP_PLANE") = ON_MAP_PLANE;
     // the side targets' layout (docs/encoding.md section 8.5)
     m.attr("STAR_COMPONENTS") = STAR_COMPONENTS;
     // the unexplored head's layers: terrain, resource and feature groups
