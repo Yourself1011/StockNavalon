@@ -12,6 +12,8 @@ training.
     python -m stocknavalon.searches runs/ninth --turn-search 8 --replies sampled discrepancy \
         --backup pbar --evaluations 200
     python -m stocknavalon.searches runs/ninth --plan bridge none --map-types continents
+    python -m stocknavalon.searches runs/ninth --style knight:0.3 none --evaluations 128
+    python -m stocknavalon.searches runs/ninth --style knight:2 none --gift-turn 8 -1
 
 Turn search (notes/design.md section 9): "off" is command search, a number
 is turn search with that many commandVisits (0: PUCT at every node, large:
@@ -23,7 +25,13 @@ search flags (stocknavalon/settings.py). The per-side flags take one value
 for both sides or one each, and combine: the sides differ in each that has
 two values. --plan forces a side's opening (plans.h; notes/design.md,
 "Forced openings"): `--plan bridge none` is a bridge rush by side A against
-the free network, before --plan-turns; --map-types limits the maps.
+the free network, before --plan-turns; --map-types limits the maps. --style
+gives a side a style (SearchConfig::styleUnit): `--style knight:0.3 none`
+has side A choose its moves as if positions were worth 0.3 x its progress
+toward fielding knights more, and the report says how many of the unit each
+side trained. --gift-turn gives a styled side its unit's tech path on that
+turn (the stars for it as a one-turn income bonus, then each research played
+as soon as it's affordable; -1 for none).
 
 Side A is the first value given, side B the second. Each match also reports
 how deep each side's searches went: mean depth in commands below the root,
@@ -42,7 +50,7 @@ import polyengine as pe
 from .evaluate import clear_progress, match, show_progress
 from .model import DTYPES, pick_device
 from .play import load
-from .settings import BACKUPS, REPLIES, modified, per_side, turn_search_values
+from .settings import BACKUPS, REPLIES, modified, per_side, style_value, turn_search_values
 
 
 def side_of_seat(r: pe.GameRecord, seat: int) -> int:
@@ -114,6 +122,35 @@ def aggression(records: list[pe.GameRecord]) -> list[tuple[float, float, float]]
     return [(bridges[k] / n, ports[k] / n, first[k] / n) for k in (0, 1)]
 
 
+def trained(records: list[pe.GameRecord], unit) -> list[tuple[float, float, float, float]]:
+    """Per side: units of `unit` trained a game, their share of all it
+    trained, the mean turn of the first, and the mean turn it could first
+    train them (its progress toward them half done, pe.style_progress: the
+    whole tech path); a turn is the game's length when it never happened."""
+    count, total, first, able = [0, 0], [0, 0], [0.0, 0.0], [0.0, 0.0]
+    for r in records:
+        game = r.start()
+        at, ready = [None, None], [None, None]
+        for c in r.commands:
+            p = game.current_player
+            side = side_of_seat(r, p)
+            if ready[side] is None and pe.style_progress(game, p, unit) >= 0.5:
+                ready[side] = game.turn
+            if c.type == pe.CommandType.TRAIN:
+                total[side] += 1
+                if int(c.arg) == int(unit):
+                    count[side] += 1
+                    if at[side] is None:
+                        at[side] = game.turn
+            game.apply(c)
+        for side in (0, 1):
+            first[side] += at[side] if at[side] is not None else r.turns
+            able[side] += ready[side] if ready[side] is not None else r.turns
+    n = max(1, len(records))
+    return [(count[k] / n, count[k] / max(1, total[k]), first[k] / n, able[k] / n)
+            for k in (0, 1)]
+
+
 def conversions(records: list[pe.GameRecord], ahead: float = 0.5) -> list[dict]:
     """Per side: the games where its own search value first reached `ahead`
     before the other's did, and how they ended: won, lost or undecided, and
@@ -162,6 +199,10 @@ def main():
                              "both sides or one each, with --side-simulations too")
     parser.add_argument("--plan", nargs=2, metavar=("A", "B"), default=["none", "none"],
                         help="each side's forced plan: none, bridge, naval or convert")
+    parser.add_argument("--style", nargs="+", metavar="none|UNIT:STRENGTH",
+                        help="a side's style, e.g. knight:0.3 none (SearchConfig::styleUnit)")
+    parser.add_argument("--gift-turn", type=int, nargs=2, metavar=("A", "B"), default=[-1, -1],
+                        help="a styled side's unit's tech path given on this turn (-1: none)")
     parser.add_argument("--plan-turns", type=int, default=20,
                         help="turns a forced plan lasts, from its start")
     parser.add_argument("--plan-when-ahead", type=float,
@@ -244,6 +285,15 @@ def main():
             if args.exploration:
                 changes[k]["exploration"] = args.exploration[k]
                 parts[k].append(f"exploration {args.exploration[k]}")
+        for k, value in enumerate(per_side(args.style, 2, "--style")):
+            unit, strength = style_value(value)
+            if unit is not None:
+                changes[k].update(style_unit=unit, style_strength=strength)
+                parts[k].append(f"{unit.name.lower()} style {strength:g}"
+                                + (f", its techs given on turn {args.gift_turn[k]}"
+                                   if args.gift_turn[k] >= 0 else ""))
+            elif any(v not in (None, "none") for v in args.style or []):
+                parts[k].append("no style")
         sooner = per_side(args.win_sooner, 2, "--win-sooner")
         if sooner[0] != sooner[1]:
             for k in (0, 1):
@@ -278,6 +328,7 @@ def main():
                        peace_treaties=False, threads=args.threads,
                        max_minutes=1e9, seed=simulations if args.seed is None else args.seed,
                        plans=tuple(args.plan), plan_turns=args.plan_turns,
+                       gift_turns=tuple(args.gift_turn),
                        plan_when_ahead=args.plan_when_ahead,
                        map_types=[pe.MapType.__members__[m] for m in args.map_types or []],
                        keep=records, progress=show_progress, progress_seconds=10)
@@ -299,6 +350,14 @@ def main():
         untaken = villages_left(records)
         attacks = aggression(records)
         converted = conversions(records)
+        styles = {style_value(v)[0] for v in args.style or []} - {None}
+        for unit in sorted(styles, key=int):
+            made = trained(records, unit)
+            print("  " + "; ".join(
+                f"{name}: {made[k][0]:.1f} {unit.name.lower()}s trained a game "
+                f"({100 * made[k][1]:.0f}% of its units), its tech by turn {made[k][3]:.1f}, "
+                f"the first on turn {made[k][2]:.1f}"
+                for k, name in enumerate(names)), flush=True)
         for side, (name, d) in enumerate(zip(names, result["depth"])):
             hits = (f"{100 * d['transposition_hits']:.0f}% of new positions already in the "
                     f"tree; " if d.get("merged") else "")

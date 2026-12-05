@@ -396,6 +396,64 @@ TEST_CASE("a game's decisions one after another reuse the trees when the move sh
     }
 }
 
+TEST_CASE("a style's progress: the unit's tech path, then the share of the army") {
+    Game game = makeGame(fieldMap());
+    using namespace TechTypes;
+    const UnitTypes::UnitType knight = UnitTypes::KNIGHT;
+    // the starting Warrior, none of the path
+    CHECK(styleProgress(game, 0, knight) == doctest::Approx(0.0));
+    std::vector<TechType> path;
+    for (TechType t = unitInfo(knight).tech; t != BASIC; t = techData[t].parent) {
+        path.push_back(t);
+    }
+    REQUIRE(path.size() >= 2);
+    game.players[0].techs.set(path.back());
+    CHECK(styleProgress(game, 0, knight) == doctest::Approx(0.5 / path.size()));
+    for (TechType t : path) {
+        game.players[0].techs.set(t);
+    }
+    CHECK(styleProgress(game, 0, knight) == doctest::Approx(0.5));
+    // a unit needing no tech has its path done
+    CHECK(styleProgress(game, 1, UnitTypes::WARRIOR) == doctest::Approx(1.0));
+}
+
+TEST_CASE("a style tips the search toward its unit, and leaves the values pure") {
+    Game game = makeGame(bigMap());
+    // the capitals empty, so they can train
+    clearUnits(game);
+    using namespace TechTypes;
+    // Chivalry and Archery owned, stars for either unit
+    for (TechType t = unitInfo(UnitTypes::KNIGHT).tech; t != BASIC; t = techData[t].parent) {
+        game.players[0].techs.set(t);
+    }
+    game.players[0].techs.set(unitInfo(UnitTypes::ARCHER).tech);
+    game.players[0].stars = 20;
+    ScoreEvaluator evaluator;
+    auto knightShare = [&](double strength) {
+        SearchConfig config{.simulations = 200, .samples = 1, .horizon = 1,
+                            .fullInformation = true};
+        config.styleUnit = UnitTypes::KNIGHT;
+        config.styleStrength = strength;
+        SearchResult r = search(game, Beliefs{}, evaluator, config, 3);
+        int knights = 0, total = 0;
+        for (std::size_t i = 0; i < r.moves.size(); i++) {
+            total += r.visits[i];
+            if (r.moves[i].type == CommandTypes::TRAIN && r.moves[i].arg == UnitTypes::KNIGHT) {
+                knights += r.visits[i];
+            }
+            // the values stay chances of winning
+            CHECK(r.values[i] >= -1.0);
+            CHECK(r.values[i] <= 1.0);
+        }
+        return static_cast<double>(knights) / std::max(1, total);
+    };
+    double free = knightShare(0), styled = knightShare(1.0);
+    MESSAGE("training a knight: " << free << " of the visits without a style, " << styled
+                                  << " with one");
+    CHECK(styled > free);
+    CHECK(styled > 0.3);
+}
+
 TEST_CASE("Gumbel search continues a reused tree within the budget") {
     Game game = makeGame(bigMap());
     game.players[0].stars = 30;

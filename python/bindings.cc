@@ -18,6 +18,7 @@
 #include "view.h"
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/array.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
@@ -769,6 +770,21 @@ void bindConfigs(nb::module_ &m) {
         .def_rw("explore_candidates", &SearchConfig::exploreCandidates)
         .def_rw("score_utility", &SearchConfig::scoreUtility)
         .def_rw("win_sooner", &SearchConfig::winSooner)
+        .def_prop_rw(
+            "style_unit",
+            [](const SearchConfig &c) -> std::optional<UnitTypes::UnitType> {
+                if (c.styleUnit == UnitTypes::UNIT_TYPE_SIZE) {
+                    return std::nullopt;
+                }
+                return c.styleUnit;
+            },
+            [](SearchConfig &c, std::optional<UnitTypes::UnitType> unit) {
+                c.styleUnit = unit.value_or(UnitTypes::UNIT_TYPE_SIZE);
+            },
+            nb::arg("unit").none(),
+            "the unit the searching player's style heads for, or None")
+        .def_rw("style_strength", &SearchConfig::styleStrength,
+                "how much the style's progress (style_progress) is worth in choosing moves")
         .def_rw("turn_search", &SearchConfig::turnSearch)
         .def_rw("command_visits", &SearchConfig::commandVisits)
         .def_rw("turn_temperature", &SearchConfig::turnTemperature)
@@ -805,6 +821,8 @@ void bindConfigs(nb::module_ &m) {
             },
             "per side, a whole search instead of `search` (None: `search`)")
         .def_rw("map_size", &SelfPlayConfig::mapSize)
+        .def_rw("side_gift_turns", &SelfPlayConfig::sideGiftTurns,
+                "per side, the turn a styled side is given its unit's tech path (-1: none)")
         .def_rw("map_sizes", &SelfPlayConfig::mapSizes,
                 "the map sizes games are drawn from, evenly; empty for map_size "
                 "alone (the encoding's map size must be at least the largest)")
@@ -1696,6 +1714,10 @@ void bindEncoding(nb::module_ &m) {
     // command slots per tile; the global slots come after them
     m.attr("SLOTS_PER_TILE") = EncodingSlots::PER_TILE;
     m.attr("ON_MAP_PLANE") = ON_MAP_PLANE;
+    m.def("style_progress", &styleProgress, "game"_a, "player"_a, "unit"_a,
+          "A player's progress toward fielding `unit`, in [0, 1]: half the share of the "
+          "techs on its tech path they own, half the share of their army's worth (unit "
+          "costs) in it.");
     // the side targets' layout (docs/encoding.md section 8.5)
     m.attr("STAR_COMPONENTS") = STAR_COMPONENTS;
     // the unexplored head's layers: terrain, resource and feature groups

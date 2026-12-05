@@ -1124,6 +1124,22 @@ class SearchConfig:
     def win_sooner(self, arg: float, /) -> None: ...
 
     @property
+    def style_unit(self) -> UnitType | None:
+        """the unit the searching player's style heads for, or None"""
+
+    @style_unit.setter
+    def style_unit(self, unit: UnitType | None) -> None: ...
+
+    @property
+    def style_strength(self) -> float:
+        """
+        how much the style's progress (style_progress) is worth in choosing moves
+        """
+
+    @style_strength.setter
+    def style_strength(self, arg: float, /) -> None: ...
+
+    @property
     def turn_search(self) -> bool: ...
 
     @turn_search.setter
@@ -1206,6 +1222,15 @@ class SelfPlayConfig:
 
     @map_size.setter
     def map_size(self, arg: int, /) -> None: ...
+
+    @property
+    def side_gift_turns(self) -> list[int]:
+        """
+        per side, the turn a styled side is given its unit's tech path (-1: none)
+        """
+
+    @side_gift_turns.setter
+    def side_gift_turns(self, arg: Sequence[int], /) -> None: ...
 
     @property
     def map_sizes(self) -> list[int]:
@@ -1802,6 +1827,11 @@ OPENING_CHANGES: int = 6
 SLOTS_PER_TILE: int = 218
 
 ON_MAP_PLANE: int = 0
+
+def style_progress(game: Game, player: int, unit: UnitType) -> float:
+    """
+    A player's progress toward fielding `unit`, in [0, 1]: half the share of the techs on its tech path they own, half the share of their army's worth (unit costs) in it.
+    """
 
 STAR_COMPONENTS: int = 3
 

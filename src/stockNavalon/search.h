@@ -84,6 +84,16 @@ struct SearchConfig {
     // values the search reports, and trains on, stay pure chances of
     // winning. KataGo's score utility; Leela Chess Zero's moves-left head.
     double scoreUtility = 0, winSooner = 0;
+    // A style for the searching player: moves are chosen as if each position
+    // were worth `styleStrength` x the player's progress toward fielding
+    // `styleUnit` (styleProgress) more, so it heads for that unit as far as
+    // that outweighs what the value loses. Like the tie-breaks, only the
+    // choice of moves uses it; the values stay pure. For opponents that make
+    // the network meet strategies it doesn't play itself, never for a side
+    // whose moves train. With Gumbel, the style's own moves (advancesStyle)
+    // are always root candidates. UNIT_TYPE_SIZE: none.
+    UnitTypes::UnitType styleUnit = UnitTypes::UNIT_TYPE_SIZE;
+    double styleStrength = 0;
 
     // Turn search (notes/design.md section 9), experimental: a simulation
     // ends only at the start of a turn (or the game's end, or the horizon),
@@ -444,6 +454,16 @@ void run(BatchedSearch &search, Evaluator &evaluator);
 SearchResult search(const Game &game, const Beliefs &beliefs,
                     Evaluator &evaluator, const SearchConfig &config,
                     std::uint64_t seed);
+
+// A player's progress toward fielding `unit`, in [0, 1]: half the share of
+// the techs on the unit's tech path they own (all of it when it needs none),
+// half the share of their army's worth (the units' costs) in that unit (as a
+// boat's passenger too)
+double styleProgress(const Game &game, int player, UnitTypes::UnitType unit);
+// Whether a command is one of the style's own: training `unit`, or research
+// on its tech path. A styled Gumbel root always has these among its
+// candidates.
+bool advancesStyle(const Command &command, UnitTypes::UnitType unit);
 
 // Whether the player to move sees each of the search's tree roots exactly as
 // the real game (their encoded views are equal): the condition for

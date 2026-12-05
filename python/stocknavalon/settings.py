@@ -64,10 +64,27 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
                    help="one node per position, whichever order of commands reached it "
                         "(SearchConfig::transpositions; with turn search too). One per "
                         "side, as --turn-search")
+    g.add_argument("--style", nargs="+", default=None, metavar="none|UNIT:STRENGTH",
+                   help="a style for the side's own choices: moves chosen as if each "
+                        "position were worth STRENGTH x its progress toward fielding UNIT "
+                        "more (knight:0.3; SearchConfig::styleUnit; the values stay pure). "
+                        "For opponents only, never a side that trains. One per side, as "
+                        "--turn-search")
     g.add_argument("--evaluations", type=int, default=evaluations,
                    help="the budget per determinized game in network evaluations "
                         "instead of --simulations (a sampled turn costs one per "
                         "command), for searches at equal cost")
+
+
+def style_value(value: str | None) -> tuple:
+    """A --style value: (unit, strength), or (None, 0) for none."""
+    if value is None or value == "none":
+        return None, 0.0
+    unit, _, strength = value.partition(":")
+    try:
+        return pe.UnitType[unit.upper()], float(strength)
+    except (KeyError, ValueError):
+        raise SystemExit(f"--style: {value!r} isn't UNIT:STRENGTH (e.g. knight:0.3)")
 
 
 def turn_search_values(values: list[str] | None) -> list[int | None]:
@@ -89,7 +106,8 @@ def side_count(args: argparse.Namespace) -> int:
     """How many sides the per-side flags (--turn-search, --replies, --backup,
     --transpositions) give values for: 1 when each has one value or none."""
     return max(len(v) for v in (args.turn_search, args.replies, args.backup,
-                                 getattr(args, "transpositions", None), [None]) if v)
+                                 getattr(args, "transpositions", None),
+                                 getattr(args, "style", None), [None]) if v)
 
 
 def side_searches(args: argparse.Namespace, sides: int, **overrides) -> list[pe.SearchConfig]:
@@ -102,6 +120,7 @@ def side_searches(args: argparse.Namespace, sides: int, **overrides) -> list[pe.
     replies = per_side(args.replies, sides, "--replies")
     backups = per_side(args.backup, sides, "--backup")
     merges = per_side(getattr(args, "transpositions", None), sides, "--transpositions")
+    styles = per_side(getattr(args, "style", None), sides, "--style")
     out = []
     for side in range(sides):
         v = visits[side]
@@ -119,6 +138,9 @@ def side_searches(args: argparse.Namespace, sides: int, **overrides) -> list[pe.
             fields["backup"] = BACKUPS[backups[side]]
         if merges[side] is not None:
             fields["transpositions"] = merges[side] == "on"
+        unit, strength = style_value(styles[side])
+        if unit is not None:
+            fields["style_unit"], fields["style_strength"] = unit, strength
         fields.update(overrides)
         out.append(pe.search_config(**fields))
     return out

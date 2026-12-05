@@ -570,6 +570,44 @@ void BatchedSearch::refresh(Tree &tree, int n) {
         static_cast<float>((node.utility + visited * meanUtility) / (1 + visited));
 }
 
+bool advancesStyle(const Command &command, UnitTypes::UnitType unit) {
+    if (command.type == CommandTypes::TRAIN) {
+        return command.arg == unit;
+    }
+    if (command.type == CommandTypes::RESEARCH) {
+        for (TechTypes::TechType t = unitInfo(unit).tech; t != TechTypes::BASIC;
+             t = techData[t].parent) {
+            if (command.arg == t) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+double styleProgress(const Game &game, int player, UnitTypes::UnitType unit) {
+    const Player &me = game.players[player];
+    int path = 0, owned = 0;
+    for (TechTypes::TechType t = unitInfo(unit).tech; t != TechTypes::BASIC;
+         t = techData[t].parent) {
+        path++;
+        owned += me.hasTech(t);
+    }
+    // the army by its worth (the units' own costs, as the score counts them),
+    // so a costly unit counts for what was put into it
+    int worth = 0, theirs = 0;
+    for (const Unit &u : game.units) {
+        if (u.alive && u.owner == player) {
+            int cost = unitScoreOf(u.type, u.passenger);
+            worth += cost;
+            theirs += u.type == unit || u.passenger == unit ? cost : 0;
+        }
+    }
+    double techs = path ? static_cast<double>(owned) / path : 1.0;
+    double army = worth ? static_cast<double>(theirs) / worth : 0.0;
+    return 0.5 * (techs + army);
+}
+
 float BatchedSearch::utilityOf(float value, float scoreLead, float turnsLeft) const {
     return static_cast<float>(value + config.scoreUtility * scoreLead -
                               config.winSooner * value * turnsLeft);
@@ -622,6 +660,12 @@ void BatchedSearch::expand(Tree &tree, int n, const Evaluation &evaluation) {
     node.evaluated = true;
     node.value = evaluation.value;
     node.utility = utilityOf(evaluation.value, evaluation.scoreLead, evaluation.turnsLeft);
+    if (config.styleUnit != UnitTypes::UNIT_TYPE_SIZE && config.styleStrength != 0) {
+        // the searching player's style, from the node's mover's side
+        int searcher = tree.nodes[0].toMove;
+        double nudge = config.styleStrength * styleProgress(node.game, searcher, config.styleUnit);
+        node.utility += static_cast<float>(node.toMove == searcher ? nudge : -nudge);
+    }
     node.backedValue = node.value;
     node.backedUtility = node.utility;
     if (!node.moves.empty()) {
@@ -688,6 +732,29 @@ void BatchedSearch::startGumbel(Tree &tree) {
         for (std::size_t j = 0; j < explore; j++) {
             order[k - explore + j] = rest[j];
             tree.exploring[rest[j]] = 1;
+        }
+    }
+    if (config.styleUnit != UnitTypes::UNIT_TYPE_SIZE && config.styleStrength != 0) {
+        // the style's own moves are always candidates, in the lowest-ranked
+        // places (the first stays), their logit floored as exploration's:
+        // with a low prior they'd seldom be drawn, and the style is only
+        // seen in the moves searched
+        std::size_t place = k;
+        for (std::size_t j = k; j < m && place > 1; j++) {
+            if (!advancesStyle(root.moves[order[j]], config.styleUnit)) {
+                continue;
+            }
+            // the lowest-ranked candidate that isn't one already
+            while (place > 1 && advancesStyle(root.moves[order[place - 1]], config.styleUnit)) {
+                place--;
+            }
+            if (place <= 1) {
+                break;
+            }
+            place--;
+            tree.exploring[order[place]] = 0;
+            std::swap(order[place], order[j]);
+            tree.exploring[order[place]] = 1;
         }
     }
     order.resize(k);

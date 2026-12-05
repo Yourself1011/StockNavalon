@@ -118,6 +118,15 @@ struct SelfPlayConfig {
     // when there's one, and none of its decisions then record policy
     // targets.
     std::array<Plan, 2> sidePlans{Plan::NONE, Plan::NONE};
+    // per side, a gifted tech path (-1: none), for a side whose search has a
+    // style (SearchConfig::styleUnit): at its first decision from this turn
+    // on it's given the stars the rest of the unit's tech path costs then,
+    // as a one-turn capital income bonus on its next turn (GameSettings::
+    // incomeBonuses, public and in the record, so it replays), and each
+    // research on the path is played as soon as it can pay for it (no
+    // policy targets). For testing whether the network copes with a unit it
+    // never meets.
+    std::array<int, 2> sideGiftTurns{-1, -1};
     int planTurns = 20;
     double planWhenAhead = std::nan("");
     // the map types games are drawn from, evenly; empty for every type
@@ -331,6 +340,10 @@ class SelfPlaySession {
     void startGame(Slot &slot);
     void noteEconomy(Slot &slot);
     void maybeCatchUp(Slot &slot, float value);
+    // a gifted tech path's step (sideGiftTurns): the gift once its turn
+    // comes, then the path's next research if affordable, played; whether it
+    // played one
+    bool giftStep(Slot &slot, const SearchConfig &search);
     // records the slot's game as it stands
     void finishGame(Slot &slot);
     // plays the slot's decisions until its search wants evaluations

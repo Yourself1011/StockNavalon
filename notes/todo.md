@@ -47,7 +47,7 @@ The oracle runs the real game's rules; mirrored games and matches against Crazy 
 - [ ] **Varied starting positions** ([`design.md`](design.md), "Varied starting positions"): games forked from positions in recent games (including where one side's value fell below −0.5) or started after a forced opening plan
 - [ ] **Tune the search's settings by play** (once the network is more mature): an SPSA tuner for the tie-breaks and similar settings
 - [ ] **A loop that can use more hardware:** several self-play workers feeding one trainer on its own GPU, when the hardware is there; self-play already runs in its own process (`worker.py`). One evaluation server per network shared by every search in a process (KataGo's; the general form of `crazy.Batcher`) once GPU sharing is the measured bottleneck
-- [ ] **Scripted opponent styles** (rushers, turtles, expanders) in the opponent pool, for beliefs calibrated to styles the bot doesn't play itself
+- [ ] **Opponent styles** (`--style`, docs/stockNavalon.md "Styles"; built in the search and `searches.py`): test a knight style against the current network on the GPU (does it win, as a person with knights does?), then into the opponent pool: a share of pool games with the opponent styled, its unit and strength drawn per pair, PFSP over (unit, strength band) so styles that beat the network come up most; each pair's style kept with the game for the per-style results. Ports on waterworld the same way (the port's tech path, or a port unit)
 
 ## Search, later
 

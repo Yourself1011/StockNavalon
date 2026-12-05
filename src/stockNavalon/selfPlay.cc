@@ -66,6 +66,8 @@ struct SelfPlaySession::Slot {
     // a handicap game, and for a catch-up one, whether the boost is still to
     // give (SelfPlayConfig::handicapCatchUpShare)
     bool handicap = false, catchUpPending = false;
+    // whether its gifted tech path's stars were given (sideGiftTurns)
+    bool gifted = false;
     // this turn's evaluations, by their exact input (prepare())
     Cache cache;
     // the network's beliefs for this turn's player, asked for once per turn
@@ -118,7 +120,7 @@ void SelfPlaySession::startGame(Slot &slot) {
     // a pair's games share their fog setting too
     slot.record.fog = std::bernoulli_distribution(config.fogShare)(slot.rng);
     slot.record.peaceTreaties = config.peaceTreaties;
-    slot.handicap = slot.catchUpPending = false;
+    slot.handicap = slot.catchUpPending = slot.gifted = false;
     slot.cache.clear();
     if (config.handicapShare > 0 &&
         std::bernoulli_distribution(config.handicapShare)(slot.rng)) {
@@ -181,6 +183,53 @@ void SelfPlaySession::maybeCatchUp(Slot &slot, float value) {
     game.settings.incomeBonuses.push_back(bonus);
     slot.record.incomeBonuses.push_back(bonus);
     slot.catchUpPending = false;
+}
+
+bool SelfPlaySession::giftStep(Slot &slot, const SearchConfig &search) {
+    const int giftTurn = config.sideGiftTurns[slot.side];
+    const UnitTypes::UnitType unit = search.styleUnit;
+    if (giftTurn < 0 || unit == UnitTypes::UNIT_TYPE_SIZE) {
+        return false;
+    }
+    Game &game = *slot.game;
+    const int p = game.currentPlayer;
+    const Player &me = game.players[p];
+    const TechTypes::TechType target = unitInfo(unit).tech;
+    if (target == TechTypes::BASIC || me.hasTech(target)) {
+        return false;
+    }
+    if (!slot.gifted && game.turn >= giftTurn) {
+        // the rest of the path at today's prices, given on the next turn only
+        int stars = 0;
+        for (TechTypes::TechType t = target; t != TechTypes::BASIC && !me.hasTech(t);
+             t = techData[t].parent) {
+            stars += game.techCost(p, t);
+        }
+        for (IncomeBonus bonus : {IncomeBonus{.player = p, .fromTurn = game.turn + 1, .extra = stars},
+                                  IncomeBonus{.player = p, .fromTurn = game.turn + 2, .extra = -stars}}) {
+            game.settings.incomeBonuses.push_back(bonus);
+            slot.record.incomeBonuses.push_back(bonus);
+        }
+        slot.gifted = true;
+    }
+    if (!slot.gifted) {
+        return false;
+    }
+    // the path's next tech: the first along it whose parent is owned
+    TechTypes::TechType next = target;
+    while (!me.hasTech(techData[next].parent)) {
+        next = techData[next].parent;
+    }
+    Command research{CommandTypes::RESEARCH, -1, -1, next};
+    if (!game.isLegal(research)) {
+        return false;
+    }
+    slot.lastTurn = -1;
+    game.apply(research);
+    slot.record.moves.push_back({.player = slot.mover, .command = research});
+    slot.commandsThisTurn++;
+    slot.previous.reset();
+    return true;
 }
 
 // the mover's stars and income as their turn starts, for the side targets
@@ -291,6 +340,10 @@ void SelfPlaySession::advance(Slot &slot) {
             if (search.gumbel && base.rootNoise &&
                 game.turn < config.temperatureTurns) {
                 search.rootNoise = true;
+            }
+            // a gifted tech path's research, played at once
+            if (giftStep(slot, search)) {
+                continue;
             }
             // a forced opening: only the plan's commands, played at once
             // when there's one

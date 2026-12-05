@@ -461,6 +461,47 @@ def test_fresh_games_are_measured_by_kind_and_shown_on_the_status_line():
     assert "handicap" not in line.split("fresh games")[1]
 
 
+def test_a_style_per_side_from_the_flags():
+    import argparse
+    from stocknavalon.settings import add_search_arguments, side_count, side_searches
+    p = argparse.ArgumentParser()
+    add_search_arguments(p, simulations=8, samples=1)
+    args = p.parse_args(["--style", "knight:0.3", "none"])
+    assert side_count(args) == 2
+    styled, free = side_searches(args, 2)
+    assert styled.style_unit == pe.UnitType.KNIGHT and styled.style_strength == 0.3
+    assert free.style_unit is None and free.style_strength == 0
+    with pytest.raises(SystemExit):
+        side_searches(p.parse_args(["--style", "knight"]), 1)
+    game = pe.Game(pe.generate_map([pe.Tribe.IMPERIUS, pe.Tribe.BARDUR], size=11, seed=1),
+                   [pe.Tribe.IMPERIUS, pe.Tribe.BARDUR], seed=1)
+    assert pe.style_progress(game, 0, pe.UnitType.WARRIOR) >= 0.5
+
+
+def test_a_gifted_tech_path_is_paid_for_by_a_one_turn_bonus_and_replays():
+    # a styled side given its unit's techs: the stars as a one-turn income
+    # bonus in the record, then the researches played; the game replays
+    from stocknavalon.evaluate import match
+    enc = pe.Encoding()
+    net = sn.Network(enc, channels=16, blocks=1)
+    shared = pe.search_config(simulations=6, samples=1)
+    styled = pe.configure(shared.copy(), style_unit=pe.UnitType.KNIGHT, style_strength=2.0)
+    records = []
+    match(net, net, enc, torch.device("cpu"), games=2, parallel=2, search=shared,
+          side_search=[styled, shared], gift_turns=(1, -1), max_turns=5, fog_share=0.0,
+          network_beliefs=False, threads=1, max_minutes=1e9, seed=4, keep=records)
+    for r in records:
+        seat = 0 if r.seat_zero_side == 0 else 1
+        bonuses = [b for b in r.income_bonuses if b[0] == seat]
+        assert len(bonuses) == 2 and bonuses[0][2] > 0 and bonuses[1][2] == -bonuses[0][2]
+        assert bonuses[1][1] == bonuses[0][1] + 1
+        assert r.replays_legally()
+        game = r.start()
+        for c in r.commands:
+            game.apply(c)
+        assert pe.style_progress(game, seat, pe.UnitType.KNIGHT) >= 0.5
+
+
 def test_fresh_losses_average_the_latest_games_weighed_by_games():
     from stocknavalon.run import FRESH_GAMES, FreshLosses
     fresh = FreshLosses()
