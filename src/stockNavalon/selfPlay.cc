@@ -148,8 +148,15 @@ void SelfPlaySession::startGame(Slot &slot) {
             slot.record.headStart[leader] = amount;
         }
     }
-    // the rest of the game's randomness differs between the pair's games
-    slot.rng.seed(slot.rng() ^ static_cast<std::uint64_t>(number));
+    // the rest of the game's randomness differs between the pair's games:
+    // a stream of its own, mixed from the pair's draw and the game's number
+    // (seeding with the draw ^ number gave the pair's two games seeds one bit
+    // apart, whose Mersenne Twister streams are related, not independent:
+    // side 1 won 55% of games between identical networks)
+    const std::uint64_t draw = slot.rng();
+    std::seed_seq rest{static_cast<std::uint32_t>(draw), static_cast<std::uint32_t>(draw >> 32),
+                       static_cast<std::uint32_t>(number)};
+    slot.rng.seed(rest);
     slot.randomBot.emplace(slot.rng());
     slot.game.emplace(slot.record.start());
     slot.lastValues.assign(slot.game->players.size(), std::nanf(""));

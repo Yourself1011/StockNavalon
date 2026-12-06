@@ -236,7 +236,9 @@ class Worker:
         games) and the pool has any. Returns whether it played."""
         share = self.args.pool_share
         total = self._played["self"] + self._played["pool"]
-        if share <= 0 or self._played["pool"] >= share * total:
+        # a share of 1 is every game, the first included (0 games played
+        # isn't below 1 x 0)
+        if share <= 0 or (share < 1 and self._played["pool"] >= share * total):
             return False
         draw = self._drawer()
         if draw is None:
