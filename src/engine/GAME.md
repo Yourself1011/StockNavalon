@@ -218,7 +218,7 @@ Sources: <https://polytopia.fandom.com/wiki/Buildings>, <https://polytopia.fando
 
 - Going from level n−1 to level n needs n population (bengreff, measured). Leftover population carries over.
 - A city never loses a level, but its population can go negative.
-- **Order** (game: the `ActionStack`, last in first out): population comes a point at a time, in the order the game's actions run. A level-up waits for its reward, and holds back everything after it in the command until the reward is chosen: more population, the rest of an Explorer's walk. The reward's own effects come first, then what was held back. So of a building's points, the ones after a level-up land after the reward. Building a port first updates connections, then adds its own population.
+- **Order** (game: the `ActionStack`, last in first out): population comes a point at a time, in the order the game's actions run. A level-up waits for its reward, and holds back everything after it in the command until the reward is chosen: more population, the rest of an Explorer's walk. The reward's own effects come first, then what was held back, except an Explorer reward's walk, which comes after it (game: it's deferred), so a lighthouse it finds adds its population last. So of a building's points, the ones after a level-up land after the reward. Building a port first updates connections, then adds its own population.
 
 ### Level-up rewards
 

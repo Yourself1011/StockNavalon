@@ -461,6 +461,13 @@ void Game::train(int city, UnitTypes::UnitType type) {
 void Game::chooseReward(int city, CityReward reward) {
     City &c = cities[city];
     c.pendingRewards--;
+    if (reward == EXPLORER && settings.follows(RuleVersions::EXPLORER_POPULATION_LAST)) {
+        // the walk comes after what the level-up held back: a lighthouse's
+        // population joins the queue behind it
+        rewardEffect(city, reward);
+        runPopulation();
+        return;
+    }
     // the reward's own population comes before what the level-up held back
     std::vector<std::pair<int, int>> held;
     held.swap(populationQueue);

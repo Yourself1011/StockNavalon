@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,6 +33,13 @@ struct RecordedMove {
     // moves' values, weighted by visits), for the value target's search
     // term; NaN without one (a score evaluator's search, older records)
     float rootValue = std::nanf("");
+    // the random part of its outcome, fixed (Game::forced) when another game
+    // decided it (a game mirrored from the real one, whose ruins, Explorers
+    // and conversions draw there): set again before the command on replay
+    std::optional<Game::Forced> forced;
+    // and tiles that game revealed for a player once the move was done (the
+    // rest of an Explorer it finished later): revealed again after it
+    std::optional<std::pair<int, std::vector<int>>> revealed;
 };
 
 struct GameRecord {
@@ -100,8 +108,24 @@ struct GameRecord {
     // the turn limit; not saved with the record
     bool stalled = false;
 
+    // the map itself, for a game whose map didn't come from our generator
+    // (one mirrored from the real game); else the map is made from `map`
+    std::optional<MapData> fixedMap;
+
     // the game before any command
     Game start() const;
+    // plays move `i` on `game` (which must be just before it), its forced
+    // outcome first if it had one
+    void apply(Game &game, std::size_t i) const {
+        const RecordedMove &m = moves[i];
+        if (m.forced) {
+            game.forced = *m.forced;
+        }
+        game.applyUnchecked(m.command);
+        if (m.revealed) {
+            game.revealRest(m.revealed->first, m.revealed->second);
+        }
+    }
     // Whether a position at this turn trains the value and the side heads
     // (everything about how the game went on). In a catch-up game, only from
     // the boost on: before it the position looks like an ordinary game's but
@@ -112,7 +136,8 @@ struct GameRecord {
         return !catchUp || (!incomeBonuses.empty() && turn >= incomeBonuses[0].fromTurn);
     }
     // whether every command is legal when replayed, and no player's stars go
-    // below zero: a check that the record replays as it was played
+    // below zero: a check that the record replays as it was played (a
+    // mirrored game's Stay as the real game allowed it)
     bool replaysLegally() const;
     // +1 or -1 for a win or loss, 0 for a game cut off by the turn limit
     float result(int player) const;
@@ -144,6 +169,14 @@ void saveRecords(const std::vector<GameRecord> &records, const std::string &path
                  bool append = true);
 std::vector<GameRecord> loadRecords(const std::string &path);
 // the same text, as a string (games between processes)
+// Fills in a record's outcome and targets from its moves (and their root
+// values), by replaying it: the winner and turns, final scores, cities,
+// territory and values, and per turn each player's stars and income as
+// their turn started, published score and mean root value. What self-play
+// records when a game ends, and what a game played elsewhere (a mirrored
+// one) needs before it trains.
+void completeRecord(GameRecord &record);
+
 std::string recordsToText(const std::vector<GameRecord> &records);
 std::vector<GameRecord> recordsFromText(const std::string &text);
 

@@ -521,13 +521,7 @@ void bindGame(nb::module_ &m) {
         .def("force_explorer", [](Game &g, std::vector<int> tiles) {
             g.forced.explored = std::move(tiles);
         }, "tiles"_a, "The next Explorer reveals exactly these tiles instead of walking.")
-        .def("force_reveal", [](Game &g, int player, std::vector<int> tiles) {
-            for (int t : tiles) {
-                g.reveal(player, t);
-            }
-            // what the command that finished the walk would have checked
-            g.updateTasks();
-        }, "player"_a, "tiles"_a,
+        .def("force_reveal", &Game::revealRest, "player"_a, "tiles"_a,
            "Explores these tiles for the player, as the rest of an outcome fixed earlier (an Explorer the game finished later), and checks tasks again.")
         // setting up a position (src/oracle/scenarios.py)
         .def("set_stars", [](Game &g, int player, int stars) { g.players[player].stars = stars; },
@@ -943,7 +937,7 @@ void bindSearch(nb::module_ &m) {
                 }
                 return out;
             }, "A catch-up game's boosts: (player, from turn, extra income).")
-        .def_ro("pool_opponent_seat", &GameRecord::poolOpponentSeat,
+        .def_rw("pool_opponent_seat", &GameRecord::poolOpponentSeat,
                 "In an opponent-pool game, the seat the earlier network "
                 "played; -1 otherwise.")
         .def_ro("catch_up", &GameRecord::catchUp,
@@ -973,7 +967,7 @@ void bindSearch(nb::module_ &m) {
         .def_ro("winner", &GameRecord::winner, "-1 if the turn limit came first")
         .def_ro("turns", &GameRecord::turns)
         .def_ro("final_scores", &GameRecord::finalScores)
-        .def_ro("seat_zero_side", &GameRecord::seatZeroSide,
+        .def_rw("seat_zero_side", &GameRecord::seatZeroSide,
                 "In a match, the side that played seat 0.")
         .def_prop_ro("move_count",
                      [](const GameRecord &r) { return r.moves.size(); })
@@ -990,6 +984,41 @@ void bindSearch(nb::module_ &m) {
             },
             "The moves the search chose, which have a policy target")
         .def("start", &GameRecord::start, "The game before any command.")
+        .def("apply_move", &GameRecord::apply, "game"_a, "i"_a,
+             "Plays move i on the game (just before it), with its forced outcome and "
+             "revealed tiles if it had any: the way to replay a mirrored game's record.")
+        .def(
+            "add_move",
+            [](GameRecord &r, const Game &game, const Command &command,
+               const DecisionSearch *search) {
+                RecordedMove move{.player = game.currentPlayer, .command = command};
+                // the search's targets, as self-play's (policyTargets)
+                if (search) {
+                    move.visits = policyTargets(search->lastResult());
+                    move.rootValue = rootValueOf(search->lastResult());
+                }
+                // the random outcome another game fixed for it
+                if (game.forced.any()) {
+                    move.forced = game.forced;
+                }
+                r.moves.push_back(std::move(move));
+            },
+            "game"_a, "command"_a, "search"_a = nb::none(),
+            "A move about to be played on `game` (a mirrored game being recorded): its "
+            "player, its forced outcome if one is set, and with `search` (the "
+            "DecisionSearch that chose it) its policy target and root value, as "
+            "self-play keeps them.")
+        .def(
+            "reveal_after",
+            [](GameRecord &r, int player, std::vector<int> tiles) {
+                if (r.moves.empty()) {
+                    throw std::invalid_argument("reveal_after: no move to reveal after");
+                }
+                r.moves.back().revealed = std::make_pair(player, std::move(tiles));
+            },
+            "player"_a, "tiles"_a,
+            "Tiles revealed for a player after the last move (Game.force_reveal), "
+            "revealed again on replay.")
         .def_prop_ro("commands",
                      [](const GameRecord &r) {
                          std::vector<Command> out;
@@ -1013,7 +1042,7 @@ void bindSearch(nb::module_ &m) {
                 "Each player's cities when the game ended; empty in older records.")
         .def("city_value", &GameRecord::cityValue, "player"_a,
              "The final city lead, (mine - the best opponent's) / their sum.")
-        .def_ro("fog", &GameRecord::fog,
+        .def_rw("fog", &GameRecord::fog,
                 "Played with fog; without it, its positions are encoded with "
                 "full information.")
         .def_ro("stalled", &GameRecord::stalled,
@@ -1714,6 +1743,36 @@ void bindEncoding(nb::module_ &m) {
     // command slots per tile; the global slots come after them
     m.attr("SLOTS_PER_TILE") = EncodingSlots::PER_TILE;
     m.attr("ON_MAP_PLANE") = ON_MAP_PLANE;
+    m.def(
+        "record_start",
+        [](const Game &game, const MapData &map) {
+            GameRecord r;
+            r.fixedMap = map;
+            r.map.size = map.size;
+            r.map.type = map.type;
+            for (const Player &p : game.players) {
+                r.map.tribes.push_back(p.tribe);
+            }
+            const GameSettings &s = game.settings;
+            r.gameSeed = s.seed;
+            r.peaceTreaties = s.peaceTreaties;
+            r.rulesVersion = s.rulesVersion;
+            r.headStart = s.headStart;
+            r.capitalIncome = s.capitalIncome;
+            r.incomeBonuses = s.incomeBonuses;
+            if (r.start().positionHash() != game.positionHash()) {
+                throw std::invalid_argument(
+                    "record_start: the game isn't at the start of this map");
+            }
+            return r;
+        },
+        "game"_a, "map"_a,
+        "A record of a game about to be played from `game`'s start on `map` (a "
+        "mirrored game, whose map our generator can't make): moves added with "
+        "add_move as they're played, then complete_record.");
+    m.def("complete_record", &completeRecord, "record"_a,
+          "Fills in a record's outcome and targets by replaying it (completeRecord), as "
+          "self-play does when a game ends.");
     m.def("style_progress", &styleProgress, "game"_a, "player"_a, "unit"_a,
           "A player's progress toward fielding `unit`, in [0, 1]: half the share of the "
           "techs on its tech path they own, half the share of their army's worth (unit "

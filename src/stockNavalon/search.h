@@ -450,6 +450,10 @@ class BatchedSearch {
 // runs a batched search to the end with this evaluator
 void run(BatchedSearch &search, Evaluator &evaluator);
 
+// the search's value of the position for the player to move: its root
+// moves' values weighted by visits; NaN without visits
+float rootValueOf(const SearchResult &result);
+
 // one decision for the player to move in `game`
 SearchResult search(const Game &game, const Beliefs &beliefs,
                     Evaluator &evaluator, const SearchConfig &config,
@@ -487,12 +491,15 @@ class DecisionSearch {
     void played(const Command &command) { lastPlayed = command; }
     // whether the last decide() continued the previous decision's trees
     bool reused() const { return reusedLast; }
+    // the last decide()'s result
+    const SearchResult &lastResult() const { return result; }
 
   private:
     std::unique_ptr<BatchedSearch> last;
     std::optional<Command> lastPlayed;
     int lastTurn = -1, lastPlayer = -1;
     bool lastRestricted = false, reusedLast = false;
+    SearchResult result;
     std::optional<Beliefs> beliefs;
     int beliefsTurn = -1, beliefsPlayer = -1;
 };

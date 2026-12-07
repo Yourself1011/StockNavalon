@@ -11,20 +11,107 @@
 #include <unordered_map>
 
 Game GameRecord::start() const {
-    return Game(generateMap(map), map.tribes,
+    return Game(fixedMap ? *fixedMap : generateMap(map), map.tribes,
                 {.seed = gameSeed, .peaceTreaties = peaceTreaties,
                  .rulesVersion = rulesVersion,
                  .headStart = headStart, .capitalIncome = capitalIncome,
                  .incomeBonuses = incomeBonuses});
 }
 
+void completeRecord(GameRecord &r) {
+    Game game = r.start();
+    const int players = static_cast<int>(game.players.size());
+    auto slot = [&](int turn, int player) {
+        return static_cast<std::size_t>(turn) * players + player;
+    };
+    std::vector<float> lastValues(players, std::nanf(""));
+    std::vector<double> valueSums;
+    std::vector<int> valueCounts;
+    r.turnStars.clear();
+    r.turnIncome.clear();
+    int turn = -1, mover = -1;
+    for (std::size_t i = 0; i < r.moves.size(); i++) {
+        if (game.turn != turn || game.currentPlayer != mover) {
+            // the mover's stars and income as their turn starts
+            turn = game.turn;
+            mover = game.currentPlayer;
+            r.turnStars.resize(slot(turn + 1, 0), -1);
+            r.turnIncome.resize(r.turnStars.size(), -1);
+            r.turnStars[slot(turn, mover)] = game.players[mover].stars;
+            r.turnIncome[slot(turn, mover)] = game.income(mover);
+        }
+        float value = r.moves[i].rootValue;
+        if (!std::isnan(value)) {
+            lastValues[mover] = value;
+            valueSums.resize(std::max(valueSums.size(), slot(turn + 1, 0)), 0);
+            valueCounts.resize(valueSums.size(), 0);
+            valueSums[slot(turn, mover)] += value;
+            valueCounts[slot(turn, mover)]++;
+        }
+        r.apply(game, i);
+    }
+    r.winner = game.winner;
+    r.turns = game.turn;
+    // a cut-off game's values: each seat's last estimate, if any
+    r.finalValues.clear();
+    if (game.winner < 0 && std::any_of(lastValues.begin(), lastValues.end(),
+                                       [](float v) { return !std::isnan(v); })) {
+        r.finalValues = lastValues;
+    }
+    r.finalScores.clear();
+    for (int p = 0; p < players; p++) {
+        r.finalScores.push_back(game.score(p));
+    }
+    // the city counts, for the value target's early city term
+    r.finalCities.assign(players, 0);
+    for (const City &city : game.cities) {
+        if (city.owner >= 0) {
+            r.finalCities[city.owner]++;
+        }
+    }
+    // for the side targets: who owns each tile now, and each player's latest
+    // published score at each turn
+    r.finalTerritory.resize(game.size * game.size);
+    for (int t = 0; t < game.size * game.size; t++) {
+        r.finalTerritory[t] = game.tileOwner(t);
+    }
+    // a player who's gone has nothing from then on
+    r.turnStars.resize(slot(game.turn + 1, 0), -1);
+    r.turnIncome.resize(r.turnStars.size(), -1);
+    for (int p = 0; p < players; p++) {
+        if (!game.players[p].alive) {
+            r.turnStars[slot(game.turn, p)] = r.turnIncome[slot(game.turn, p)] = 0;
+        }
+    }
+    r.turnValues.assign(slot(game.turn + 1, 0), std::nanf(""));
+    for (std::size_t i = 0; i < valueSums.size() && i < r.turnValues.size(); i++) {
+        if (valueCounts[i] > 0) {
+            r.turnValues[i] = static_cast<float>(valueSums[i] / valueCounts[i]);
+        }
+    }
+    r.turnScores.assign(slot(game.turn + 1, 0), 0);
+    std::vector<int> latest(players, 0);
+    std::size_t next = 0;
+    for (int t = 0; t <= game.turn; t++) {
+        for (; next < game.scoreHistory.size() && game.scoreHistory[next].turn <= t; next++) {
+            latest[game.scoreHistory[next].player] = game.scoreHistory[next].score;
+        }
+        std::copy(latest.begin(), latest.end(), r.turnScores.begin() + slot(t, 0));
+    }
+}
+
 bool GameRecord::replaysLegally() const {
     Game game = start();
-    for (const RecordedMove &m : moves) {
-        if (game.gameOver() || game.currentPlayer != m.player || !game.isLegal(m.command)) {
+    for (std::size_t i = 0; i < moves.size(); i++) {
+        const RecordedMove &m = moves[i];
+        // a mirrored game's Stay is the real game's, which allows it where
+        // ours may not (the mirror plays it unchecked)
+        bool mirroredStay = fixedMap && m.command.type == CommandTypes::STAY;
+        if (game.gameOver() || game.currentPlayer != m.player ||
+            !(mirroredStay || game.isLegal(m.command))) {
             return false;
         }
-        game.applyUnchecked(m.command);
+        apply(game, i);
         for (const Player &p : game.players) {
             if (p.stars < 0) {
                 return false;
@@ -101,6 +188,53 @@ Command readCommand(std::istream &in) {
 // where a command is <type> <from> <to> <arg>. The map is regenerated from
 // its settings, with the generator's defaults for everything else.
 namespace {
+// a move's forced outcome (with "forced" in the header, then its revealed
+// tiles): 0 for none, else 1, the ruin's reward and tech,
+// the converted unit's home, then the Explorer's tiles and the Daggers'
+// (tile, facing) pairs, each a count (-1: not forced) and its entries
+void writeForced(std::ostream &out, const std::optional<Game::Forced> &forced) {
+    if (!forced) {
+        out << " 0";
+        return;
+    }
+    out << " 1 " << forced->ruinReward << ' ' << forced->ruinTech << ' ' << forced->convertedHome;
+    out << ' ' << (forced->explored ? static_cast<int>(forced->explored->size()) : -1);
+    for (int t : forced->explored.value_or(std::vector<int>{})) {
+        out << ' ' << t;
+    }
+    out << ' ' << (forced->daggers ? static_cast<int>(forced->daggers->size()) : -1);
+    for (auto [tile, facing] : forced->daggers.value_or(std::vector<std::pair<int, int>>{})) {
+        out << ' ' << tile << ' ' << facing;
+    }
+}
+
+std::optional<Game::Forced> readForced(std::istream &in) {
+    int any = 0;
+    in >> any;
+    if (!any) {
+        return std::nullopt;
+    }
+    Game::Forced f;
+    int count;
+    in >> f.ruinReward >> f.ruinTech >> f.convertedHome >> count;
+    if (count >= 0) {
+        f.explored.emplace(count);
+        for (int &t : *f.explored) {
+            in >> t;
+        }
+    }
+    in >> count;
+    if (count >= 0) {
+        f.daggers.emplace(count);
+        for (auto &[tile, facing] : *f.daggers) {
+            in >> tile >> facing;
+        }
+    }
+    return f;
+}
+} // namespace
+
+namespace {
 void writeRecords(std::ostream &out, const std::vector<GameRecord> &records) {
     for (const GameRecord &r : records) {
         out << "game " << r.map.size << ' ' << r.map.type << ' ' << r.map.seed
@@ -158,6 +292,18 @@ void writeRecords(std::ostream &out, const std::vector<GameRecord> &records) {
         }
         out << ' ' << r.catchUp << ' ' << r.poolOpponentSeat << " rules " << r.rulesVersion
             << " seat " << r.seatZeroSide;
+        // a mirrored game's forced outcomes (then every move line carries
+        // one) and its own map, last as it runs to the end of the line
+        const bool forced = std::any_of(r.moves.begin(), r.moves.end(), [](const RecordedMove &m) {
+            return m.forced.has_value() || m.revealed.has_value();
+        });
+        if (forced) {
+            out << " forced";
+        }
+        if (r.fixedMap) {
+            out << " map ";
+            writeMap(out, *r.fixedMap);
+        }
         out << '\n' << r.moves.size() << '\n';
         for (const RecordedMove &m : r.moves) {
             out << m.player;
@@ -167,7 +313,21 @@ void writeRecords(std::ostream &out, const std::vector<GameRecord> &records) {
                 writeCommand(out, command);
                 out << ' ' << count;
             }
-            out << ' ' << m.rootValue << '\n';
+            out << ' ' << m.rootValue;
+            if (forced) {
+                writeForced(out, m.forced);
+                // the tiles revealed after it: -1 for none, else the player
+                // and the tiles
+                if (m.revealed) {
+                    out << ' ' << m.revealed->first << ' ' << m.revealed->second.size();
+                    for (int t : m.revealed->second) {
+                        out << ' ' << t;
+                    }
+                } else {
+                    out << " -1";
+                }
+            }
+            out << '\n';
         }
     }
 }
@@ -238,7 +398,7 @@ std::vector<GameRecord> readRecords(std::istream &in, const std::string &path) {
                 header >> cities;
             }
         }
-        bool rootValues = false;
+        bool rootValues = false, forcedMoves = false;
         if (int flag; header >> flag) {
             rootValues = flag != 0;
         }
@@ -299,6 +459,16 @@ std::vector<GameRecord> readRecords(std::istream &in, const std::string &path) {
                 // which side sat in seat 0, since it was saved (older: 0)
                 if (std::string next; header >> next && next == "seat") {
                     header >> r.seatZeroSide;
+                    // a mirrored game's forced outcomes, and its own map
+                    while (header >> next) {
+                        if (next == "forced") {
+                            forcedMoves = true;
+                        } else if (next == "map") {
+                            r.fixedMap = parseMap(header);
+                        } else {
+                            throw std::runtime_error("Bad record header in " + path);
+                        }
+                    }
                 }
             } else {
                 if (word == "1") {
@@ -328,6 +498,17 @@ std::vector<GameRecord> readRecords(std::istream &in, const std::string &path) {
                 std::string word;
                 in >> word;
                 m.rootValue = word == "nan" ? std::nanf("") : std::stof(word);
+            }
+            if (forcedMoves) {
+                m.forced = readForced(in);
+                if (int player; in >> player && player >= 0) {
+                    std::size_t count;
+                    in >> count;
+                    m.revealed.emplace(player, std::vector<int>(count));
+                    for (int &t : m.revealed->second) {
+                        in >> t;
+                    }
+                }
             }
         }
         if (!in) {
@@ -405,7 +586,7 @@ void encodeExamples(const std::vector<GameRecord> &records,
             // recorded commands were legal when played (the replay test
             // checks), so skip checking them again
             for (; at < move; at++) {
-                game.applyUnchecked(record.moves[at].command);
+                record.apply(game, at);
             }
             const RecordedMove &m = record.moves[move];
             int player = game.currentPlayer;
@@ -753,7 +934,7 @@ std::vector<ReplayBuffer::TurnStart> ReplayBuffer::encodeTurnStarts(
                             globals.data() + at * g, !r.fog);
                 at++;
             }
-            game.applyUnchecked(r.moves[m].command);
+            r.apply(game, m);
         }
     });
     return starts;

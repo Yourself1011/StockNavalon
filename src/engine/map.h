@@ -42,4 +42,6 @@ struct MapData {
 // in player 1's climate. A map without any ^ markers gives each tile its
 // nearest capital's climate.
 MapData parseMap(std::istream &in);
+// A map in that format, as parseMap reads it back
+void writeMap(std::ostream &out, const MapData &map);
 MapData loadMap(const std::string &fileName);

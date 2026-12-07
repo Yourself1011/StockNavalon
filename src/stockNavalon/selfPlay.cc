@@ -54,13 +54,9 @@ struct SelfPlaySession::Slot {
     std::optional<RandomBot> randomBot;
     // its waiting positions, gathered by pending()
     std::vector<EvalRequest> waiting;
-    // each seat's root value at its latest decision with the network, for a
-    // game the turn limit cuts off (GameRecord::finalValues)
+    // each seat's root value at its latest decision with the network (for
+    // the plans and catch-up games; the record's own come from completeRecord)
     std::vector<float> lastValues;
-    // each player's root values in each turn, summed and counted, turns x
-    // players (GameRecord::turnValues)
-    std::vector<double> valueSums;
-    std::vector<int> valueCounts;
     // the turn of the latest attack or capture, -1 before the first
     int lastCombat = -1;
     // a handicap game, and for a catch-up one, whether the boost is still to
@@ -162,8 +158,6 @@ void SelfPlaySession::startGame(Slot &slot) {
     slot.lastValues.assign(slot.game->players.size(), std::nanf(""));
     // plans from the start, or once ahead
     slot.planStart.fill(std::isnan(config.planWhenAhead) ? 0 : -1);
-    slot.valueSums.clear();
-    slot.valueCounts.clear();
     slot.lastCombat = -1;
     slot.beliefs.reset();
     slot.beliefsTurn = slot.beliefsPlayer = -1;
@@ -239,20 +233,6 @@ bool SelfPlaySession::giftStep(Slot &slot, const SearchConfig &search) {
     return true;
 }
 
-// the mover's stars and income as their turn starts, for the side targets
-void SelfPlaySession::noteEconomy(Slot &slot) {
-    const Game &game = *slot.game;
-    const std::size_t players = game.players.size(),
-                      need = static_cast<std::size_t>(game.turn + 1) * players;
-    if (slot.record.turnStars.size() < need) {
-        slot.record.turnStars.resize(need, -1);
-        slot.record.turnIncome.resize(need, -1);
-    }
-    std::size_t at = static_cast<std::size_t>(game.turn) * players + game.currentPlayer;
-    slot.record.turnStars[at] = game.players[game.currentPlayer].stars;
-    slot.record.turnIncome[at] = game.income(game.currentPlayer);
-}
-
 // an attack or a capture restarts the stalemate clock
 void SelfPlaySession::noteCombat(Slot &slot, const Command &command) {
     if (command.type == CommandTypes::ATTACK || command.type == CommandTypes::CAPTURE) {
@@ -285,7 +265,6 @@ void SelfPlaySession::advance(Slot &slot) {
                 slot.turn = game.turn;
                 slot.mover = game.currentPlayer;
                 slot.commandsThisTurn = 0;
-                noteEconomy(slot);
                 // repeats come within a turn: keep the cache small
                 slot.cache.clear();
             }
@@ -439,24 +418,10 @@ void SelfPlaySession::advance(Slot &slot) {
         // score evaluator's would make the target a score lead.
         float rootValue = std::nanf("");
         if (config.sides[slot.side] == SideKind::NETWORK) {
-            double total = 0, visits = 0;
-            for (std::size_t i = 0; i < result.moves.size(); i++) {
-                total += result.values[i] * result.visits[i];
-                visits += result.visits[i];
-            }
-            if (visits > 0) {
-                rootValue = static_cast<float>(total / visits);
+            rootValue = rootValueOf(result);
+            if (!std::isnan(rootValue)) {
                 slot.lastValues[game.currentPlayer] = rootValue;
                 maybeCatchUp(slot, rootValue);
-                const std::size_t players = game.players.size(),
-                                  at = static_cast<std::size_t>(game.turn) * players +
-                                       game.currentPlayer;
-                if (slot.valueSums.size() <= at) {
-                    slot.valueSums.resize((game.turn + 1) * players, 0);
-                    slot.valueCounts.resize((game.turn + 1) * players, 0);
-                }
-                slot.valueSums[at] += rootValue;
-                slot.valueCounts[at]++;
             }
         }
         double temperature = game.turn < config.temperatureTurns ? 1.0 : 0.0;
@@ -465,13 +430,8 @@ void SelfPlaySession::advance(Slot &slot) {
                           .rootValue = rootValue};
         // only a full search's visits are worth training the policy on
         // and none of a forced opening's: the plan chose, not the search
-        for (std::size_t i = 0; slot.full && !slot.forced && config.trainSides[slot.side] &&
-                                i < result.moves.size();
-             i++) {
-            int weight = result.chosen >= 0
-                             ? static_cast<int>(std::lround(result.policy[i] * POLICY_WEIGHT_SCALE))
-                             : result.visits[i];
-            move.visits.push_back({result.moves[i], weight});
+        if (slot.full && !slot.forced && config.trainSides[slot.side]) {
+            move.visits = policyTargets(result);
         }
         if (!game.isLegal(move.command)) {
             move.command = game.legalCommands().front();
@@ -490,61 +450,9 @@ void SelfPlaySession::advance(Slot &slot) {
 }
 
 void SelfPlaySession::finishGame(Slot &slot) {
-    const Game &game = *slot.game;
-    slot.record.winner = game.winner;
-    slot.record.turns = game.turn;
-    slot.record.finalValues.clear();
-    if (game.winner < 0 &&
-        std::any_of(slot.lastValues.begin(), slot.lastValues.end(),
-                    [](float v) { return !std::isnan(v); })) {
-        slot.record.finalValues = slot.lastValues;
-    }
-    slot.record.finalScores.clear();
-    for (std::size_t p = 0; p < game.players.size(); p++) {
-        slot.record.finalScores.push_back(game.score(static_cast<int>(p)));
-    }
-    // the city counts, for the value target's early city term
-    slot.record.finalCities.assign(game.players.size(), 0);
-    for (const City &city : game.cities) {
-        if (city.owner >= 0) {
-            slot.record.finalCities[city.owner]++;
-        }
-    }
-    // for the side targets: who owns each tile now, and each player's
-    // latest published score at each turn
-    const int players = static_cast<int>(game.players.size());
-    slot.record.finalTerritory.resize(game.size * game.size);
-    for (int t = 0; t < game.size * game.size; t++) {
-        slot.record.finalTerritory[t] = game.tileOwner(t);
-    }
-    // a player who's gone has nothing from then on
-    slot.record.turnStars.resize(static_cast<std::size_t>(game.turn + 1) * players, -1);
-    slot.record.turnIncome.resize(slot.record.turnStars.size(), -1);
-    for (int p = 0; p < players; p++) {
-        std::size_t at = static_cast<std::size_t>(game.turn) * players + p;
-        if (!game.players[p].alive) {
-            slot.record.turnStars[at] = slot.record.turnIncome[at] = 0;
-        }
-    }
-    slot.record.turnValues.assign(static_cast<std::size_t>(game.turn + 1) * players,
-                                  std::nanf(""));
-    for (std::size_t i = 0; i < slot.valueSums.size() && i < slot.record.turnValues.size(); i++) {
-        if (slot.valueCounts[i] > 0) {
-            slot.record.turnValues[i] =
-                static_cast<float>(slot.valueSums[i] / slot.valueCounts[i]);
-        }
-    }
-    slot.record.turnScores.assign(static_cast<std::size_t>(game.turn + 1) * players, 0);
-    std::vector<int> latest(players, 0);
-    std::size_t next = 0;
-    for (int turn = 0; turn <= game.turn; turn++) {
-        for (; next < game.scoreHistory.size() && game.scoreHistory[next].turn <= turn;
-             next++) {
-            latest[game.scoreHistory[next].player] = game.scoreHistory[next].score;
-        }
-        std::copy(latest.begin(), latest.end(),
-                  slot.record.turnScores.begin() + static_cast<std::size_t>(turn) * players);
-    }
+    // the outcome and targets, from the moves played (one source for every
+    // game recorded, here or elsewhere)
+    completeRecord(slot.record);
     {
         std::lock_guard<std::mutex> lock(doneMutex);
         done_.push_back(std::move(slot.record));
@@ -887,6 +795,17 @@ GameRecord playGame(const SelfPlayConfig &config, Evaluator &evaluator,
         session.submit(results);
     }
     return session.takeFinished().at(0);
+}
+
+std::vector<std::pair<Command, int>> policyTargets(const SearchResult &result) {
+    std::vector<std::pair<Command, int>> out;
+    for (std::size_t i = 0; i < result.moves.size(); i++) {
+        int weight = result.chosen >= 0
+                         ? static_cast<int>(std::lround(result.policy[i] * POLICY_WEIGHT_SCALE))
+                         : result.visits[i];
+        out.push_back({result.moves[i], weight});
+    }
+    return out;
 }
 
 std::vector<GameRecord> playGames(const SelfPlayConfig &config, int count,

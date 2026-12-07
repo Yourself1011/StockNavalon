@@ -145,6 +145,11 @@ GameRecord playGame(const SelfPlayConfig &config, Evaluator &evaluator,
 // `count` games over `threads` threads, each with its own score evaluator
 // (the bootstrap); without final values, since the score evaluator's values
 // are score leads
+// A decision's policy target, as a record keeps it (RecordedMove::visits):
+// each root move's weight, the improved policy in units of
+// 1 / POLICY_WEIGHT_SCALE with Gumbel search, else its visits
+std::vector<std::pair<Command, int>> policyTargets(const SearchResult &result);
+
 std::vector<GameRecord> playGames(const SelfPlayConfig &config, int count,
                                   std::uint64_t seed, int threads);
 
@@ -338,7 +343,6 @@ class SelfPlaySession {
     std::atomic<std::int64_t> decisionCount{0}, targetCount{0};
 
     void startGame(Slot &slot);
-    void noteEconomy(Slot &slot);
     void maybeCatchUp(Slot &slot, float value);
     // a gifted tech path's step (sideGiftTurns): the gift once its turn
     // comes, then the path's next research if affordable, played; whether it

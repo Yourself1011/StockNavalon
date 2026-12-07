@@ -25,7 +25,10 @@ import argparse
 import collections
 import os
 import queue
+import random
+import threading
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
@@ -33,6 +36,7 @@ import torch
 import polyengine as pe
 
 from .model import DTYPES, Network, load_weights, pick_device
+from . import crazy
 from .selfplay import PoolPlay, SelfPlay
 from .settings import search_config
 
@@ -123,7 +127,9 @@ class Worker:
         self.args, self.seed = args, seed
         self.device = torch.device(args.device) if args.device else pick_device()
         self.encoding = run_encoding(args)
-        self.gpu_lock = gpu_lock
+        # every network call and weight reload of this worker's, whose Crazy
+        # pool games evaluate from threads of their own
+        self.gpu_lock = gpu_lock if gpu_lock is not None else threading.Lock()
         # the network to play: the best, or with --self-play latest the
         # training network's average the run keeps there
         self.best_path = os.path.join(args.dir, SELF_PLAY_FILE if getattr(
@@ -155,6 +161,9 @@ class Worker:
         self._against: dict[str, collections.deque] = {}
         self._pool_rng = np.random.default_rng(seed)
         self.games = 0
+        # the real game's Crazy bot as pool opponents (CrazyPool), if any and
+        # the oracle is there
+        self.crazy = CrazyPool(self) if CrazyPool.wanted(args) else None
 
     def _network(self) -> Network:
         return Network(self.encoding, self.args.channels, self.args.blocks).to(
@@ -163,7 +172,8 @@ class Worker:
     def _load_best(self) -> int:
         """The best network's weights, into the playing copy; its steps."""
         best = torch.load(self.best_path, map_location="cpu")
-        load_weights(self.model, best["model"])
+        with self.gpu_lock:
+            load_weights(self.model, best["model"])
         return best["steps"]
 
     def _win_rate(self, path: str) -> float:
@@ -195,6 +205,8 @@ class Worker:
                 del self._opponents[path]
         if not paths:
             return None
+        # the networks among themselves (the Crazy entries' share is the
+        # CrazyPool's to keep)
         weights = self._pool_weights(paths)
 
         def draw() -> tuple[str, Network]:
@@ -226,9 +238,13 @@ class Worker:
             rates = {path: self._win_rate(path) for path in self._against}
             if rates:
                 path = min(rates, key=rates.get)
-                pool["hardest"] = {"steps": snapshot_steps(path),
+                crazy = path in CRAZY_ENTRIES.values()
+                pool["hardest"] = {"steps": None if crazy else snapshot_steps(path),
+                                   "name": path if crazy else None,
                                    "current_won": round(rates[path], 3)}
             out["pool"] = pool
+        if self.crazy is not None:
+            out["crazy_pool"] = self.crazy.measures()
         return out
 
     def _play_pool(self, runner: PoolPlay, outbox) -> bool:
@@ -285,6 +301,8 @@ class Worker:
         while True:
             stop, changed = self._read(inbox)
             if stop:
+                if self.crazy is not None:
+                    self.crazy.close()
                 return
             if changed:
                 self.best_steps = self._load_best()
@@ -293,6 +311,8 @@ class Worker:
                 if pool is not None:
                     pool.clear_caches()
             runner.set_fog_share(self.fog_share)
+            if self.crazy is not None:
+                self.crazy.step(outbox)
             if pool is not None:
                 pool.set_fog_share(self.fog_share)
                 if self._play_pool(pool, outbox):
@@ -333,6 +353,123 @@ class Worker:
             self.games += len(games)
             self._played["self"] += len(games)
             outbox.put(("measures", self.measures(runner)))
+
+
+# the Crazy pool entries (--pool-crazy), by flag value: their names in the
+# pool's results
+CRAZY_ENTRIES = {"handicap": "crazy", "fair": "crazy (no handicap)"}
+
+
+class CrazyPool:
+    """The real game's Crazy bot as permanent pool opponents
+    (--pool-crazy): games through the oracle (crazy.play_game), a few at a
+    time (--pool-crazy-parallel) in threads of their own, their positions
+    evaluated together (crazy.Batcher) by the worker's current network. Each
+    entry ("crazy", with its handicap; "crazy (no handicap)") is drawn by
+    the pool's weighting with the networks: the entries' share of the
+    weights is the share of pool games that are Crazy games, so PFSP brings
+    Crazy up more while it beats the network. A game is recorded as it's
+    played (our moves with the search's targets, Crazy's without) and goes
+    to training as a pool game; one stopped by a rules difference, a failed
+    oracle or an error of ours is dropped and counted, never stopping the
+    run."""
+
+    @staticmethod
+    def wanted(args) -> bool:
+        entries = [e for e in getattr(args, "pool_crazy", []) if e != "none"]
+        return (bool(entries) and args.pool_share > 0 and crazy.mirror is not None
+                and os.path.exists(crazy.Settings().oracle))
+
+    def __init__(self, worker: "Worker"):
+        self.worker = worker
+        args = worker.args
+        self.entries = [CRAZY_ENTRIES[e] for e in args.pool_crazy if e != "none"]
+        # one encoding for every size (the largest), as the evaluator decodes
+        self.settings = {
+            name: crazy.Settings(sizes=tuple(args.map_sizes), max_turns=args.max_turns,
+                                 save=os.path.join(args.dir, "crazy"),
+                                 handicap=name == CRAZY_ENTRIES["handicap"])
+            for name in self.entries}
+        self.search = search_config(args, root_noise=True)
+        self.batcher = crazy.Batcher(crazy.evaluator(
+            worker.model, worker.device,
+            crazy.match_encoding(next(iter(self.settings.values()))), worker.gpu_lock))
+        self.pool = ThreadPoolExecutor(max_workers=max(1, args.pool_crazy_parallel))
+        self.running: list = []
+        self.rng = random.Random(worker.seed * 7 + 3)
+        self.games = 0
+        self.played = 0
+        self.dropped = collections.Counter()
+
+    def _one(self, name: str, seed: int, seat: int) -> "crazy.Outcome":
+        settings = self.settings[name]
+        self.batcher.started()
+        try:
+            return crazy.play_game(
+                self.worker.model, self.worker.device, self.search, seed, seat, settings,
+                self.worker.args.network_beliefs, map_type=self.rng.choice(crazy.MAP_TYPES),
+                map_size=self.rng.choice(settings.sizes), evaluate=self.batcher, record=True)
+        except Exception:
+            return crazy.Outcome(seed, seat, [], "", None, False, 0, "error",
+                                 error=traceback.format_exc())
+        finally:
+            self.batcher.finished()
+
+    def _due(self) -> bool:
+        """Whether another Crazy game is due: fewer running than the cap, and
+        Crazy's games short of their share of the pool's (the entries' share
+        of the pool weights)."""
+        if len(self.running) >= self.worker.args.pool_crazy_parallel:
+            return False
+        w = self.worker
+        paths = pool_snapshots(w.args.dir, w.args.pool_size, w.best_steps)
+        weights = w._pool_weights(paths + self.entries)
+        share = float(weights[len(paths):].sum())
+        pool_games = w._played["pool"] + len(self.running)
+        return self.games + len(self.running) <= share * max(1, pool_games)
+
+    def step(self, outbox):
+        """Takes the finished games (to training, their results to the
+        pool's), and starts more if they're due."""
+        w = self.worker
+        done = [f for f in self.running if f.done()]
+        self.running = [f for f in self.running if not f.done()]
+        kept = []
+        for f in done:
+            o, name = f.result(), f.name
+            self.games += 1
+            if o.record is None:
+                reason = ("error" if o.error is not None else "oracle failed" if o.failed
+                          else "rules difference")
+                self.dropped[reason] += 1
+                continue
+            kept.append(o.record)
+            result = 0.5 if o.record.winner < 0 else float(o.record.winner == o.seat)
+            w._pool.append(result)
+            w._against.setdefault(name, collections.deque(maxlen=POOL_RESULTS)).append(result)
+        if kept:
+            self.played += len(kept)
+            w._played["pool"] += len(kept)
+            w.games += len(kept)
+            outbox.put(("games", pe.records_to_text(kept), "", len(kept), 0))
+        while self._due():
+            paths = pool_snapshots(w.args.dir, w.args.pool_size, w.best_steps)
+            weights = w._pool_weights(paths + self.entries)[len(paths):]
+            name = self.entries[self.rng.choices(range(len(self.entries)),
+                                                 weights=list(weights))[0]]
+            seed = (w.seed * 1_000_003 + self.games + len(self.running)) % (1 << 31)
+            future = self.pool.submit(self._one, name, seed,
+                                      (self.games + len(self.running)) % 2)
+            future.name = name
+            self.running.append(future)
+
+    def measures(self) -> dict:
+        return {"games": self.played, "running": len(self.running),
+                "dropped": dict(self.dropped)}
+
+    def close(self):
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.batcher.close()
 
 
 def main(args: argparse.Namespace, seed: int, decided: list[bool], inbox, outbox,

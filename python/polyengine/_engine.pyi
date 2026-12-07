@@ -1496,6 +1496,9 @@ class GameRecord:
         In an opponent-pool game, the seat the earlier network played; -1 otherwise.
         """
 
+    @pool_opponent_seat.setter
+    def pool_opponent_seat(self, arg: int, /) -> None: ...
+
     @property
     def catch_up(self) -> bool:
         """
@@ -1525,6 +1528,9 @@ class GameRecord:
     def seat_zero_side(self) -> int:
         """In a match, the side that played seat 0."""
 
+    @seat_zero_side.setter
+    def seat_zero_side(self, arg: int, /) -> None: ...
+
     @property
     def move_count(self) -> int: ...
 
@@ -1534,6 +1540,21 @@ class GameRecord:
 
     def start(self) -> Game:
         """The game before any command."""
+
+    def apply_move(self, game: Game, i: int) -> None:
+        """
+        Plays move i on the game (just before it), with its forced outcome and revealed tiles if it had any: the way to replay a mirrored game's record.
+        """
+
+    def add_move(self, game: Game, command: Command, search: DecisionSearch | None = None) -> None:
+        """
+        A move about to be played on `game` (a mirrored game being recorded): its player, its forced outcome if one is set, and with `search` (the DecisionSearch that chose it) its policy target and root value, as self-play keeps them.
+        """
+
+    def reveal_after(self, player: int, tiles: Sequence[int]) -> None:
+        """
+        Tiles revealed for a player after the last move (Game.force_reveal), revealed again on replay.
+        """
 
     @property
     def commands(self) -> list[Command]:
@@ -1570,6 +1591,9 @@ class GameRecord:
         """
         Played with fog; without it, its positions are encoded with full information.
         """
+
+    @fog.setter
+    def fog(self, arg: bool, /) -> None: ...
 
     @property
     def stalled(self) -> bool:
@@ -1827,6 +1851,16 @@ OPENING_CHANGES: int = 6
 SLOTS_PER_TILE: int = 218
 
 ON_MAP_PLANE: int = 0
+
+def record_start(game: Game, map: MapData) -> GameRecord:
+    """
+    A record of a game about to be played from `game`'s start on `map` (a mirrored game, whose map our generator can't make): moves added with add_move as they're played, then complete_record.
+    """
+
+def complete_record(record: GameRecord) -> None:
+    """
+    Fills in a record's outcome and targets by replaying it (completeRecord), as self-play does when a game ends.
+    """
 
 def style_progress(game: Game, player: int, unit: UnitType) -> float:
     """

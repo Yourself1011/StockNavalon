@@ -205,7 +205,8 @@ game.apply(enc.decode_command(game, index))
 | `DecisionSearch()` | a game's decisions one after another, as self-play makes them (`search.h`): `search(...)` as above, then `played(command)`; beliefs once a turn, and the last trees continued when the move showed nothing new (`reused`). One per game |
 | `search_positions(game, encoding, evaluate, search, network_beliefs=True, seed=0)` | the same search, returning how many nodes it made and how many distinct positions they hold, within the searcher's turn and in all (for measuring transpositions) |
 | `play_games(config, count, seed=0, threads=1)`, `SelfPlaySession(config, parallel, games, seed=0)`, `run_cli(args, encoding, evaluate, search, ...)` | self-play with the score evaluator, self-play driven by a network, and the terminal game with the bot: each takes the settings objects above |
-| `GameRecord` | a finished game: its start, commands, result and the search's visits per move; `seat_zero_side` is the side that played seat 0 in a match |
+| `GameRecord` | a finished game: its start, commands, result and the search's visits per move; `seat_zero_side` is the side that played seat 0 in a match; `apply_move(game, i)` replays a move with its forced outcome (a mirrored game's); `add_move`, `reveal_after` build one as a mirrored game is played |
+| `record_start(game, map)`, `complete_record(record)` | a record of a game played from `game`'s start on its own `map`, and its outcome and targets filled in by replaying it |
 | `save_records(records, path)`, `load_records(path)`, `records_to_text`, `records_from_text` | records to and from the run's text format |
 | `thin_policy_targets(records, share)`, `keep_side_policy_targets(records, side)` | copies keeping the search's visits (what makes a move a training position) on a random share of moves, or on one side's only |
 

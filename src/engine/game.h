@@ -327,7 +327,13 @@ constexpr int CAPTURE_IS_ATTACK = 86;
 // were gated by ACTIONS_SET_ATTACKED (68) when added, which changed games
 // recorded from 68 to 86: they replay without them.
 constexpr int SPENT_UNITS_ATTACKED = 87;
-constexpr int LATEST = 87;
+// an Explorer reward's walk runs after what the level-up held back (game:
+// the walk is deferred, RunDeferredAction), so a lighthouse it finds adds
+// its population after that, where before it came first (the mirror's
+// ports scenario and a game against Crazy, a capital levelling up before a
+// city a port had just connected)
+constexpr int EXPLORER_POPULATION_LAST = 88;
+constexpr int LATEST = 88;
 } // namespace RuleVersions
 
 struct GameSettings {
@@ -423,6 +429,10 @@ class Game {
         // where the next infiltration's Daggers end up, and which way each
         // faces (GAME_INFILTRATION), instead of their random order
         std::optional<std::vector<std::pair<int, int>>> daggers;
+        bool any() const {
+            return ruinReward >= 0 || ruinTech >= 0 || convertedHome >= 0 || explored ||
+                   daggers;
+        }
     } forced;
 
     Game(const MapData &map, const std::vector<TribeTypes::Tribe> &tribes,
@@ -585,6 +595,10 @@ class Game {
     // explores the tile for the player; finding a lighthouse gives the
     // capital a population
     void reveal(int player, int tile);
+    // the rest of an outcome another game decided: these tiles explored for
+    // the player (an Explorer it finished later), and tasks checked again,
+    // as the command that finished the walk would have
+    void revealRest(int player, const std::vector<int> &tiles);
     // marks the 5x5 around a capital explored for the player, as at the
     // start of the game: all but a lighthouse, which still has to be found
     void exploreStartingSquare(int player, int capitalTile);

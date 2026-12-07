@@ -299,3 +299,26 @@ TEST_CASE("generated maps are about as fair as the real game's") {
         }
     }
 }
+
+TEST_CASE("a map written in the map format reads back the same") {
+    for (int type = 0; type < MapTypes::MAP_TYPE_SIZE; type++) {
+        for (int size : {11, 14, 16}) {
+            MapData map = generateMap({.size = size,
+                                       .type = static_cast<MapTypes::MapType>(type),
+                                       .tribes = {TribeTypes::IMPERIUS, TribeTypes::BARDUR},
+                                       .seed = static_cast<std::uint64_t>(7 + type)});
+            std::ostringstream out;
+            writeMap(out, map);
+            std::istringstream in(out.str());
+            MapData back = parseMap(in);
+            CAPTURE(type);
+            CAPTURE(size);
+            CHECK(back.size == map.size);
+            CHECK(back.type == map.type);
+            CHECK(back.capitals == map.capitals);
+            CHECK(back.regions == map.regions);
+            CHECK(back.tiles == map.tiles);
+        }
+    }
+}
+

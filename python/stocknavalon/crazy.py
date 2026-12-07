@@ -85,6 +85,10 @@ def evaluator(model: Network, device: torch.device, encoding: pe.Encoding, gpu_l
     return evaluate
 
 
+class BatcherClosed(RuntimeError):
+    """A request to a Batcher closed while its game was still playing."""
+
+
 class Batcher:
     """Evaluations from several games' searches, gathered into one network
     call: each game's search (its own thread, `mirror.play`'s loop) asks for
@@ -98,6 +102,7 @@ class Batcher:
         self.requests: queue.Queue = queue.Queue()
         # games playing now: how many requests a batch can expect
         self.playing = 0
+        self.closed = False
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
@@ -111,14 +116,21 @@ class Batcher:
             self.playing -= 1
 
     def close(self):
-        """Stops serving, once the requests in already are answered."""
-        self.requests.put(None)
+        """Stops serving, once the requests in already are answered; a game
+        still playing gets an error for its next request (BatcherClosed)
+        instead of waiting for ever."""
+        with self._lock:
+            self.closed = True
+            self.requests.put(None)
         self._thread.join()
 
     def __call__(self, planes, globals_, rows, slots, belief_rows):
         request = {"args": (planes, globals_, rows, slots, belief_rows),
                    "done": threading.Event()}
-        self.requests.put(request)
+        with self._lock:
+            if self.closed:
+                raise BatcherClosed("the batcher was closed")
+            self.requests.put(request)
         request["done"].wait()
         if "error" in request:
             raise request["error"]
@@ -212,6 +224,10 @@ class Outcome:
     # our own code raised during the game (its traceback): neither either
     error: str | None = None
     map_size: int = 0
+    # with play_game's `record`: the game's training record (completed; our
+    # moves with the search's targets, Crazy's without), for a game played
+    # to the end without a rules difference
+    record: object = None
 
 
 def map_type_of(settings: Settings, game: int) -> str:
@@ -269,13 +285,14 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
               seat: int, settings: Settings, network_beliefs: bool = True,
               gpu_lock=None, map_type: str | None = None, evaluate=None,
               tribes: list[str] | None = None, start=None,
-              map_size: int | None = None) -> Outcome:
+              map_size: int | None = None, record: bool = False) -> Outcome:
     """One game against Crazy, the network in `seat`, on `map_type` and
     `map_size` (by default the settings' type and first size); its positions
     evaluated by `evaluate` (a Batcher's, shared with other games, on
     match_encoding), else on its own. `tribes` by default drawn from the
     seed; `start(map_type, map_size, tribes)`, if given, the real game to
-    start from (Starts.real), else a new one."""
+    start from (Starts.real), else a new one. With `record`, the outcome
+    keeps the game's training record (Outcome.record)."""
     map_type = map_type or settings.type
     map_size = map_size or settings.sizes[0]
     encoding = match_encoding(settings)
@@ -301,8 +318,12 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
         command = next((commands[i] for i in order if mirror.command_key(commands[i]) in legal),
                        game.legal_commands()[0])
         decisions.played(command)
+        # its targets only when it's the search's own choice (a fallback, the
+        # choice being illegal in the real game, gets none, as in self-play)
+        pick.search = decisions if command == commands[order[0]] else None
         return command
 
+    pick.search = None
     args = argparse.Namespace(oracle=settings.oracle, build=settings.build, type=map_type,
                               size=map_size, history=settings.history, save=settings.save,
                               steps=100000)
@@ -312,7 +333,7 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
         steps, verdict, detail = mirror.play(args, seed, ai_seats=(1 - seat,), pick=pick,
                                              tribes=tribes, max_turns=settings.max_turns,
                                              result=result, ai_handicap=settings.handicap,
-                                             real=real)
+                                             real=real, record=record)
     except mirror.OracleFailed as e:
         return Outcome(seed, seat, tribes, map_type, None, False, result.get("turns", 0),
                        f"oracle failed: {e}", failed=True, map_size=map_size)
@@ -324,8 +345,15 @@ def play_game(model: Network, device: torch.device, search: pe.SearchConfig, see
             # the turn limit: the side ahead on score
             scores = result["scores"]
             won = scores[seat] > scores[1 - seat]
+    kept = None
+    if record and verdict.startswith("no differences"):
+        kept = result["record"]
+        # our network in `seat` (side 0), Crazy in the other, not trained
+        kept.seat_zero_side = seat
+        kept.pool_opponent_seat = 1 - seat
+        pe.complete_record(kept)
     return Outcome(seed, seat, tribes, map_type, won, decided, result.get("turns", 0), verdict,
-                   detail, map_size=map_size)
+                   detail, map_size=map_size, record=kept)
 
 
 def game_of_match(model: Network, device: torch.device, search: pe.SearchConfig, seed: int,

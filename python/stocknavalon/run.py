@@ -214,9 +214,16 @@ def pretty(e: dict[str, Any]) -> str:
                 f"pool: current won {_num(100 * e['pool']['current_won'])}% "
                 f"of {e['pool']['games']}"
                 + (
-                    f" (hardest {_num(e['pool']['hardest']['steps'])}: "
+                    f" (hardest {e['pool']['hardest'].get('name') or _num(e['pool']['hardest']['steps'])}: "
                     f"{_num(100 * e['pool']['hardest']['current_won'])}%)"
                     if e["pool"].get("hardest")
+                    else ""
+                )
+                + (
+                    f", Crazy {e['crazy_pool']['games']} played"
+                    + (f" ({sum(e['crazy_pool']['dropped'].values())} dropped)"
+                       if e["crazy_pool"]["dropped"] else "")
+                    if e.get("crazy_pool")
                     else ""
                 )
                 + "  |  "
@@ -675,6 +682,23 @@ def parser() -> argparse.ArgumentParser:
         "fictitious self-play: by (1 - the current network's recent "
         "win rate against each)^2, so the ones it struggles with "
         "come up most) or uniformly",
+    )
+    p.add_argument(
+        "--pool-crazy",
+        nargs="+",
+        choices=["handicap", "fair", "none"],
+        default=["handicap", "fair"],
+        help="the real game's Crazy bot as permanent pool opponents, through "
+        "the oracle: with its handicap (+3 stars a turn), and without; "
+        "drawn by --pool-weighting with the networks, games of theirs "
+        "counting toward --pool-share; none for neither",
+    )
+    p.add_argument(
+        "--pool-crazy-parallel",
+        type=int,
+        default=4,
+        help="at most this many Crazy pool games at once (each runs the "
+        "real game in an oracle process, which costs CPU)",
     )
     p.add_argument(
         "--explore-candidates",
@@ -1528,6 +1552,8 @@ def status(
         "handicap": player.handicap_recent(),
         # opponent-pool games: how often the current network beat an earlier best
         "pool": player.pool_recent(),
+        # the Crazy pool's games so far: played, running, and dropped by kind
+        "crazy_pool": player.crazy_pool(),
         "commands_per_turn": (
             None
             if player.commands_per_turn() is None
@@ -1783,6 +1809,11 @@ class SelfPlayThread(threading.Thread):
 
     def stalled_recent(self) -> float | None:
         return self._measure("stalled")
+
+    def crazy_pool(self) -> dict | None:
+        """The Crazy pool games (worker.CrazyPool): played, running, dropped."""
+        with self._lock:
+            return None if self._measures is None else self._measures.get("crazy_pool")
 
     def commands_per_turn(self) -> float | None:
         return self._measure("activity")

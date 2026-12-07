@@ -502,6 +502,85 @@ def test_a_gifted_tech_path_is_paid_for_by_a_one_turn_bonus_and_replays():
         assert pe.style_progress(game, seat, pe.UnitType.KNIGHT) >= 0.5
 
 
+def test_a_crazy_game_is_recorded_and_replays_exactly():
+    # a game against the real game's Crazy bot, recorded as it's played: its
+    # own map, the outcomes the real game drew, our moves with the search's
+    # targets and Crazy's without; replayed from its text it's the same game
+    from stocknavalon import crazy
+    if crazy.mirror is None or not os.path.exists(crazy.Settings().oracle):
+        pytest.skip("the oracle isn't built")
+    enc = pe.Encoding()
+    net = sn.Network(enc, channels=16, blocks=1).eval()
+    search = pe.SearchConfig()
+    search.simulations = 8
+    o = crazy.play_game(net, torch.device("cpu"), search, 7, 1,
+                        crazy.Settings(type="archipelago", max_turns=5),
+                        map_type="archipelago", record=True)
+    assert o.verdict.startswith("no differences"), o.verdict
+    r = o.record
+    assert r.seat_zero_side == 1 and r.pool_opponent_seat == 0 and r.turns == o.turns
+    text = pe.records_to_text([r])
+    assert " map " in text.splitlines()[0]
+    back = pe.records_from_text(text)[0]
+    assert back.replays_legally()
+    game = back.start()
+    for i in range(back.move_count):
+        back.apply_move(game, i)
+    assert [game.score(p) for p in range(2)] == list(r.final_scores)
+    # targets on our side's moves only
+    searched = set(back.searched)
+    start = back.start()
+    players = []
+    for i in range(back.move_count):
+        players.append(start.current_player)
+        back.apply_move(start, i)
+    assert searched and all(players[i] == 1 for i in searched)
+
+
+def test_crazy_is_a_pool_opponent_whose_games_train(tmp_path):
+    # the worker's Crazy pool: games against the real game's bot, a pool
+    # entry PFSP draws like the networks, recorded for training
+    import queue
+    import time
+    from stocknavalon import crazy
+    from stocknavalon.run import parser
+    from stocknavalon.worker import Worker
+    if crazy.mirror is None or not os.path.exists(crazy.Settings().oracle):
+        pytest.skip("the oracle isn't built")
+    args = parser().parse_args([
+        "--dir", str(tmp_path), "--device", "cpu", "--channels", "16", "--blocks", "1",
+        "--inference-dtype", "float32", "--simulations", "4", "--max-turns", "4",
+        "--pool-share", "1", "--pool-crazy", "handicap", "fair", "--pool-crazy-parallel", "2",
+        "--turn-search", "off", "--self-play", "best"])
+    enc = pe.Encoding()
+    torch.save({"model": sn.Network(enc, channels=16, blocks=1).state_dict(), "steps": 1},
+               tmp_path / "best.pt")
+    worker = Worker(args, seed=3, decided=[])
+    assert worker.crazy is not None and worker.crazy.entries == ["crazy", "crazy (no handicap)"]
+    outbox = queue.Queue()
+    deadline = time.time() + 300
+    records = []
+    while len(records) < 2 and time.time() < deadline:
+        worker.crazy.step(outbox)
+        while not outbox.empty():
+            message = outbox.get()
+            if message[0] == "games":
+                records += pe.records_from_text(message[1])
+        time.sleep(0.5)
+    worker.crazy.close()
+    assert len(records) >= 2, worker.crazy.measures()
+    for r in records:
+        assert r.pool_opponent_seat >= 0 and r.searched and r.replays_legally()
+        assert " map " in pe.records_to_text([r]).splitlines()[0]
+    assert set(worker._against) <= {"crazy", "crazy (no handicap)"} and worker._against
+    assert worker.measures(worker_runner_stub())["crazy_pool"]["games"] >= 2
+
+
+def worker_runner_stub():
+    from types import SimpleNamespace
+    return SimpleNamespace(times={}, cache=[0, 0])
+
+
 def test_fresh_losses_average_the_latest_games_weighed_by_games():
     from stocknavalon.run import FRESH_GAMES, FreshLosses
     fresh = FreshLosses()

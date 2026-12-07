@@ -92,6 +92,122 @@ TEST_CASE("recorded games replay exactly, and survive a save and load") {
     }
 }
 
+TEST_CASE("a mirrored game's record keeps its own map and its forced outcomes") {
+    SelfPlayConfig config;
+    config.search.simulations = 20;
+    config.maxTurns = 4;
+    std::vector<GameRecord> records = playGames(config, 1, 11, 2);
+    REQUIRE(records.size() == 1);
+    GameRecord r = records[0];
+    // its own map, which the settings could no longer make
+    r.fixedMap = generateMap(r.map);
+    r.map.seed ^= 0x5eed;
+    CHECK(r.start().positionHash() == records[0].start().positionHash());
+    CHECK(r.replaysLegally());
+    // a forced outcome on a move, every part of it
+    Game::Forced forced;
+    forced.ruinReward = 2;
+    forced.ruinTech = 5;
+    forced.convertedHome = 17;
+    forced.explored = std::vector<int>{3, 4, 15};
+    forced.daggers = std::vector<std::pair<int, int>>{{20, 1}, {21, 6}};
+    GameRecord saved = r;
+    saved.moves[0].forced = forced;
+    saved.moves[1].revealed = std::make_pair(1, std::vector<int>{40, 41});
+    GameRecord loaded = recordsFromText(recordsToText({saved, records[0]})).at(0);
+    REQUIRE(loaded.fixedMap.has_value());
+    CHECK(loaded.fixedMap->tiles == r.fixedMap->tiles);
+    CHECK(loaded.fixedMap->capitals == r.fixedMap->capitals);
+    CHECK(sameMoves(loaded, saved));
+    REQUIRE(loaded.moves[0].forced.has_value());
+    const Game::Forced &f = *loaded.moves[0].forced;
+    CHECK(f.ruinReward == 2);
+    CHECK(f.ruinTech == 5);
+    CHECK(f.convertedHome == 17);
+    CHECK(f.explored == forced.explored);
+    CHECK(f.daggers == forced.daggers);
+    REQUIRE(loaded.moves[1].revealed.has_value());
+    CHECK(loaded.moves[1].revealed->first == 1);
+    CHECK(loaded.moves[1].revealed->second == std::vector<int>{40, 41});
+    CHECK_FALSE(loaded.moves[0].revealed.has_value());
+    for (std::size_t i = 1; i < loaded.moves.size(); i++) {
+        CHECK_FALSE(loaded.moves[i].forced.has_value());
+    }
+    // an ordinary record alongside reads as before
+    GameRecord plain = recordsFromText(recordsToText({saved, records[0]})).at(1);
+    CHECK_FALSE(plain.fixedMap.has_value());
+    CHECK(plain.replaysLegally());
+}
+
+TEST_CASE("completing a record by replaying it gives what self-play recorded") {
+    // handicaps (a head start, extra income, a catch-up boost), fog or not,
+    // decided or cut off by the turn limit
+    SelfPlayConfig config;
+    config.search.simulations = 12;
+    config.quickSimulations = 4;
+    config.maxTurns = 9;
+    config.fogShare = 0.5;
+    config.handicapShare = 1.0;
+    config.catchUpFromTurn = 2;
+    config.catchUpBelow = 0.9;
+    // straight from a session, its search values kept (playGames drops them)
+    SelfPlaySession session(config, 8, 8, 23);
+    ScoreEvaluator evaluator;
+    std::vector<Evaluation> results;
+    while (!session.done()) {
+        const std::vector<EvalRequest> &requests = session.pending();
+        if (requests.empty()) {
+            break;
+        }
+        evaluator.evaluate(requests, results);
+        session.submit(results);
+    }
+    std::vector<GameRecord> records = session.takeFinished();
+    REQUIRE(records.size() == 8);
+    auto same = [](const std::vector<float> &a, const std::vector<float> &b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); i++) {
+            if (!(a[i] == b[i] || (std::isnan(a[i]) && std::isnan(b[i])))) {
+                return false;
+            }
+        }
+        return true;
+    };
+    bool boosted = false;
+    for (const GameRecord &played : records) {
+        boosted |= !played.incomeBonuses.empty();
+        GameRecord r = played;
+        r.winner = -2;
+        r.turns = -1;
+        r.finalScores.clear();
+        r.finalCities.clear();
+        r.finalTerritory.clear();
+        r.finalValues.clear();
+        r.turnStars.clear();
+        r.turnIncome.clear();
+        r.turnValues.clear();
+        r.turnScores.clear();
+        completeRecord(r);
+        CHECK(r.winner == played.winner);
+        CHECK(r.turns == played.turns);
+        CHECK(r.finalScores == played.finalScores);
+        CHECK(r.finalCities == played.finalCities);
+        CHECK(r.finalTerritory == played.finalTerritory);
+        CHECK(same(r.finalValues, played.finalValues));
+        CHECK(r.turnStars == played.turnStars);
+        CHECK(r.turnIncome == played.turnIncome);
+        CHECK(same(r.turnValues, played.turnValues));
+        CHECK(r.turnScores == played.turnScores);
+    }
+    CHECK(boosted);
+    CHECK(std::any_of(records.begin(), records.end(), [&](const GameRecord &r) {
+        return std::any_of(r.turnValues.begin(), r.turnValues.end(),
+                           [](float v) { return !std::isnan(v); });
+    }));
+}
+
 TEST_CASE("a record saved before diplomacy introduced the sender replays without it") {
     SelfPlayConfig config;
     config.search.simulations = 8;

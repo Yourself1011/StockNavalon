@@ -49,6 +49,13 @@ bool Game::hiddenEnemyNear(int player, int tile) const {
     return found;
 }
 
+void Game::revealRest(int player, const std::vector<int> &tiles) {
+    for (int t : tiles) {
+        reveal(player, t);
+    }
+    updateTasks();
+}
+
 void Game::reveal(int player, int tile) {
     Tile &t = tiles[tile];
     if (t.exploredBy(player)) {

@@ -1205,6 +1205,15 @@ void run(BatchedSearch &search, Evaluator &evaluator) {
     }
 }
 
+float rootValueOf(const SearchResult &result) {
+    double total = 0, visits = 0;
+    for (std::size_t i = 0; i < result.moves.size(); i++) {
+        total += result.values[i] * result.visits[i];
+        visits += result.visits[i];
+    }
+    return visits > 0 ? static_cast<float>(total / visits) : std::nanf("");
+}
+
 SearchResult search(const Game &game, const Beliefs &beliefs,
                     Evaluator &evaluator, const SearchConfig &config,
                     std::uint64_t seed) {
@@ -1274,7 +1283,8 @@ SearchResult DecisionSearch::decide(const Game &game, Evaluator &evaluator,
     lastPlayer = me;
     lastRestricted = allowed != nullptr;
     run(*last, evaluator);
-    return last->result(0);
+    result = last->result(0);
+    return result;
 }
 
 namespace {
@@ -1359,20 +1369,17 @@ std::vector<Command> playTurn(Game &game, Evaluator &evaluator,
         SearchResult result = decisions.decide(game, evaluator, config, networkBeliefs, rng(),
                                                restricted ? &allowed : nullptr);
         // the root's value: its moves' values, weighted by visits
-        double total = 0, visits = 0;
-        for (std::size_t i = 0; i < result.moves.size(); i++) {
-            total += result.values[i] * result.visits[i];
-            visits += result.visits[i];
-        }
-        if (lastValue && visits > 0) {
-            *lastValue = static_cast<float>(total / visits);
+        float rootValue = rootValueOf(result);
+        if (lastValue && !std::isnan(rootValue)) {
+            *lastValue = rootValue;
         }
         Command command = result.choose(0, rng);
         if (!game.isLegal(command)) {
             command = game.legalCommands().front();
         }
         if (explain) {
-            explainDecision(game, result, command, visits > 0 ? total / visits : 0, *explain);
+            explainDecision(game, result, command, std::isnan(rootValue) ? 0 : rootValue,
+                            *explain);
         }
         decisions.played(command);
         apply(command);

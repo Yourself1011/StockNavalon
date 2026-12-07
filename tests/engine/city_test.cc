@@ -170,6 +170,40 @@ TEST_CASE("connections give the city its point before the capital, last city fir
     CHECK(game.cities[capital].population == 1);
 }
 
+TEST_CASE("an Explorer reward's lighthouse adds its population after what the level-up held back (game)") {
+    // the capital (1,1) and cities east and south of it on roads; the
+    // southern one connects first and levels up, holding back the capital's
+    // point and the eastern city's
+    for (bool last : {true, false}) {
+        CAPTURE(last);
+        Game game = makeFogGame(fieldMap({"2 1 F=", "3 1 F=", "1 2 F=", "1 3 F=", "0 7 FL"}));
+        if (!last) {
+            game.settings.rulesVersion = RuleVersions::EXPLORER_POPULATION_LAST - 1;
+        }
+        for (int t = 0; t < game.size * game.size; t++) {
+            if (t != game.index(0, 7)) {
+                game.tiles[t].explored |= 1;
+            }
+        }
+        int capital = game.players[0].capital;
+        int east = game.foundCity(game.index(4, 1), 0);
+        int south = game.foundCity(game.index(1, 4), 0);
+        game.cities[south].population = 1;
+        game.updateAllConnections();
+        REQUIRE(game.cities[south].pendingRewards == 1);
+        REQUIRE(game.cities[east].population == 0);
+        // the Explorer finds the lighthouse: the capital's point for it comes
+        // after the held ones, so the eastern city gets its point before the
+        // capital levels up (before, the lighthouse's came first, and the
+        // capital levelled up holding the eastern city's back)
+        game.forced.explored = std::vector<int>{game.index(0, 7)};
+        game.apply({CommandTypes::CITYREWARD, game.cities[south].tile, -1, CityRewards::EXPLORER});
+        REQUIRE(game.explored(0, game.index(0, 7)));
+        CHECK(game.cities[capital].pendingRewards == 1);
+        CHECK(game.cities[east].population == (last ? 1 : 0));
+    }
+}
+
 TEST_CASE("water routes: bridges end them, and they leave land only onto a port or a bridge (game)") {
     // water, a field with a city, water, along the top row
     Game game = makeGame(fieldMap({"1 0 W", "2 0 W", "4 0 W", "5 0 W"}));

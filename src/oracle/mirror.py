@@ -425,11 +425,17 @@ def force_outcome(game, command, before, after, n, seat_of):
             # an infiltration: its Daggers' tiles, in a random order, and
             # facings, from the real game
             old = {t["unit"]["id"] for t in before["Map"]["tiles"] if t["unit"]}
-            game.force_daggers([(_tile(t["coordinates"], n),
-                                 DIRECTIONS.index(t["unit"]["direction"])
-                                 if t["unit"]["direction"] in DIRECTIONS else 0)
-                                for t in after["Map"]["tiles"]
-                                if t["unit"] and t["unit"]["owner"] == who and t["unit"]["id"] not in old])
+            placed = [(_tile(t["coordinates"], n),
+                       DIRECTIONS.index(t["unit"]["direction"])
+                       if t["unit"]["direction"] in DIRECTIONS else 0)
+                      for t in after["Map"]["tiles"]
+                      if t["unit"] and t["unit"]["owner"] == who and t["unit"]["id"] not in old]
+            # and those a level-up holds back (the infiltration's stars levelled
+            # up a city): placed with the rest, facing the city as new ones do
+            placed += [(_tile(a["Coordinates"], n), -1) for a in after.get("ActionStack") or []
+                       if a["$type"] == "TrainAction" and a["PlayerId"] == who
+                       and a["Type"] == "Dagger"]
+            game.force_daggers(placed)
         elif unit and unit["owner"] == who and unit["home"]:
             game.force_converted_home(_tile(unit["home"], n))
 
@@ -516,9 +522,15 @@ class Lockstep:
                   for i in sorted(self.seat_of, key=self.seat_of.get)]
         map_type = pe.MapType[args.type.upper()]
         start = mapstats.real_map(state["Map"], tribes)
-        self.game = pe.Game(mapstats.map_data(start, map_type),
-                            [pe.Tribe[t.upper()] for t in tribes], seed=seed,
+        self.map = mapstats.map_data(start, map_type)
+        self.game = pe.Game(self.map, [pe.Tribe[t.upper()] for t in tribes], seed=seed,
                             capital_income=income)
+        # a training record of the game, once start_record is called: each
+        # command as ours plays it, with the outcome the real game fixed, and
+        # for a move a search chose (next_search, set before it's played) its
+        # targets
+        self.record = None
+        self.next_search = None
         self.n = self.game.size
         self.last = "the start"
         self.history = []
@@ -686,7 +698,14 @@ class Lockstep:
             chosen["$type"] == "ExamineRuinsCommand" or \
             (self.pending_explorer and chosen["$type"] == "CityRewardCommand")
 
+    def start_record(self):
+        """Records the game from here (its start) as it's played: Lockstep.record."""
+        self.record = pe.record_start(self.game, self.map)
+
     def apply_ours(self, game, ours):
+        if self.record is not None:
+            self.record.add_move(game, ours, self.next_search)
+        self.next_search = None
         if ours.type == pe.CommandType.STAY:
             game.apply_unchecked(ours)
         else:
@@ -708,10 +727,12 @@ class Lockstep:
                 if who in t["explorers"] and not game.tiles[_tile(t["coordinates"], self.n)].explored_by(p)]
         if rest and self.pending_explorer:
             game.force_reveal(p, rest)
+            if self.record is not None:
+                self.record.reveal_after(p, rest)
 
 
 def play(args, seed, setup=None, choose=random_choice, ai_seats=(), pick=None, tribes=None,
-         max_turns=None, result=None, ai_handicap=True, real=None):
+         max_turns=None, result=None, ai_handicap=True, real=None, record=False):
     """Plays one game on both engines; `setup(real, game, seat_of)` can change
     the start on both first (scenarios.py), and `choose(rng, legal)` picks each
     command's index in the real legal list. Against the game's own AI: the
@@ -720,7 +741,11 @@ def play(args, seed, setup=None, choose=random_choice, ai_seats=(), pick=None, t
     which returns one of our Commands (the bot's move on our game). Stops at
     the first difference as always, or at `max_turns`; `result`, a dict, gets
     the winning seat (None for none yet), the turns and the scores. With
-    `real`, a real game to start from (as Lockstep's) instead of a new one."""
+    `real`, a real game to start from (as Lockstep's) instead of a new one.
+    With `record`, `result` also gets the game's record ("record", moves as
+    played, not completed; a pick's targets from `pick.search`, the search
+    that chose its move, None for none) and our game's final position
+    ("position", Game.position_hash)."""
     rng = random.Random(seed)
     tribes = tribes or rng.sample(mapstats.TRIBES, 2)
     step_ = Lockstep(args, seed, tribes, ai_seats, real=real, ai_handicap=ai_handicap)
@@ -731,6 +756,10 @@ def play(args, seed, setup=None, choose=random_choice, ai_seats=(), pick=None, t
         if setup is not None:
             setup(step_.real, game, step_.seat_of)
             step_.last = "the scenario's setup"
+        if record:
+            step_.start_record()
+            if result is not None:
+                result["record"] = step_.record
         for step in range(args.steps):
             try:
                 legal = step_.legal()
@@ -752,6 +781,7 @@ def play(args, seed, setup=None, choose=random_choice, ai_seats=(), pick=None, t
                 else:
                     if pick is not None and seat is not None:
                         k = step_.find(game, legal, pick(game))
+                        step_.next_search = getattr(pick, "search", None)
                     else:
                         k = choose(rng, legal)
                     chosen, ours = legal[k], to_command(legal[k], game, step_.seat_of)
@@ -760,6 +790,8 @@ def play(args, seed, setup=None, choose=random_choice, ai_seats=(), pick=None, t
                 return step, d.verdict, d.detail
         return args.steps, "no differences", []
     finally:
+        if record and result is not None:
+            result["position"] = game.position_hash()
         step_.close()
 
 

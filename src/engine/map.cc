@@ -85,6 +85,35 @@ MapData parseMap(std::istream &in) {
     return map;
 }
 
+void writeMap(std::ostream &out, const MapData &map) {
+    out << map.size << ' ' << static_cast<int>(map.type);
+    for (int i = 0; i < map.size * map.size; i++) {
+        const Tile &tile = map.tiles[i];
+        out << ' ' << TerrainTypes::terrainChars[tile.terrain];
+        if (tile.resource != ResourceTypes::NONE) {
+            out << ResourceTypes::resourceChars[tile.resource];
+        }
+        if (tile.building == ImprovementTypes::VILLAGE) {
+            out << 'V';
+        } else if (tile.building == ImprovementTypes::RUIN) {
+            out << 'R';
+        } else if (tile.building == ImprovementTypes::LIGHTHOUSE) {
+            out << 'L';
+        }
+        if (tile.road) {
+            out << '=';
+        }
+        for (std::size_t p = 0; p < map.capitals.size(); p++) {
+            if (map.capitals[p] == i) {
+                out << static_cast<char>('0' + p);
+            }
+        }
+        if (!map.regions.empty() && map.regions[i] >= 0) {
+            out << '^' << static_cast<char>('0' + map.regions[i]);
+        }
+    }
+}
+
 MapData loadMap(const std::string &fileName) {
     std::ifstream file(fileName);
     if (!file) {
