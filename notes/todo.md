@@ -12,6 +12,9 @@ Training from the ninth run's best (320,000) stopped improving: every run from i
   - [ ] measured as in section 11: repeats with it on, depth and turns reached (`searches.py`, on against off), then the scaling matches (256 and 1,024 against 64)
   - [ ] if more budget then buys strength: a controlled run from 320,000 with it in self-play
 - [x] **The run's defaults (2026-11-29), from `runs/followlatest`, the first run to improve on 320,000 for long** (gates 340,000 to 348,000 passed 58–46, 63–43, 64–40): `--turn-search 8 --replies likely --transpositions on --evaluations 128 --self-play latest --value-lambda 1 --crazy-games 32`, with the learning rate at 5e-5 and full fog (now where the step-based schedules put a trained network). Turn search 0 had hurt as self-play's target; 8 with transpositions, after the rebuild, didn't
+- [ ] **`runs/crazypool`** (branched 2026-12-06 from followlatest's 436,000; Crazy in the pool, `--map-sizes 11 14`): gate 440,000 passed 64–29, anchor against 436,000 61%, Crazy anchor 54% (followlatest 42–44%). Next: `versus` its best against followlatest's at gate conditions; Crazy is 7% of the buffer and costs about a third of the training rate (`--pool-crazy-parallel`)
+- [ ] **Per-size measures:** gates, losses on fresh games, game length and decided share by map size, so 11×11 is seen to hold while 14×14 learns; the Crazy anchor's 60-turn limit is near 14×14's 90th percentile (53 turns)
+- [ ] **Learning-rate controller** (discussed 2026-12-02): first log the drift ratio (net weight movement over path length) and successive-gradient dot products, then an advisory `--lr-control advise` from the rating slope, cooldown and undo
 - [ ] **Which of them did it:** the self-play network (latest), turn search 8 with transpositions, λ 1: controlled runs from 320,000, one change each; and keep tracking a captured village's value (`stocknavalon.diagnose`)
 - [ ] **Self-play speed** (data is the bottleneck, notes/runs.md "Network size"): self-play's time is CPU 40%, GPU 47%, waiting for the GPU lock 13%. The CPU side is profiled (`profile.h`; left: new nodes ~30%, mostly the game copy; encoding ~24%; tree reuse ~150 µs a call)
   - [ ] a third self-play session, or fetching results without waiting, so the GPU is never idle while a batch is prepared
@@ -36,7 +39,9 @@ Training from the ninth run's best (320,000) stopped improving: every run from i
 The oracle runs the real game's rules; mirrored games and matches against Crazy check ours command by command (docs/oracle.md).
 
 - [ ] the Cloak the real game showed and ours hid: the next mirrored batch stops at it
-- [ ] `--crazy-games` inside a training run (not run yet)
+- [x] `--crazy-games` inside a training run: the anchor, paired games, sizes from `--map-sizes`, `--no-handicap` in the tool
+- [x] Crazy games as training data: records keep the real map and the outcomes the real game fixed (`fixedMap`, `RecordedMove::forced`, `revealed`), `completeRecord` fills targets for every game; Crazy as permanent pool opponents (`--pool-crazy`)
+- [ ] rules differences in Crazy pool games are dropped and counted (2 in 601 so far): hand the saved states (`runs/crazypool/crazy/`) to the engine session
 - [ ] a few games in the real app with the same seeds, to confirm the headless matches play the same way
 - [ ] map comparison (integration.md phase 2) and games at scale with every rule covered (phase 4)
 
@@ -47,7 +52,7 @@ The oracle runs the real game's rules; mirrored games and matches against Crazy 
 - [ ] **Varied starting positions** ([`design.md`](design.md), "Varied starting positions"): games forked from positions in recent games (including where one side's value fell below −0.5) or started after a forced opening plan
 - [ ] **Tune the search's settings by play** (once the network is more mature): an SPSA tuner for the tie-breaks and similar settings
 - [ ] **A loop that can use more hardware:** several self-play workers feeding one trainer on its own GPU, when the hardware is there; self-play already runs in its own process (`worker.py`). One evaluation server per network shared by every search in a process (KataGo's; the general form of `crazy.Batcher`) once GPU sharing is the measured bottleneck
-- [ ] **Opponent styles** (`--style`, docs/stockNavalon.md "Styles"; built in the search and `searches.py`): test a knight style against the current network on the GPU (does it win, as a person with knights does?), then into the opponent pool: a share of pool games with the opponent styled, its unit and strength drawn per pair, PFSP over (unit, strength band) so styles that beat the network come up most; each pair's style kept with the game for the per-style results. Ports on waterworld the same way (the port's tech path, or a port unit)
+- [ ] **Opponent styles and gifts** (`--style`, `--gift-turn`; docs/stockNavalon.md "Styles"): a styled knight side gets Chivalry and builds knights, but lost 7 of 8 at 16 simulations: the network can't play knights it never trained with. Untested on the GPU. The idea worth trying: a public tech gift to the training side, unstyled, so it learns whether the unit pays (needs an encoding flag). Then into the pool: into the opponent pool: a share of pool games with the opponent styled, its unit and strength drawn per pair, PFSP over (unit, strength band) so styles that beat the network come up most; each pair's style kept with the game for the per-style results. Ports on waterworld the same way (the port's tech path, or a port unit)
 
 ## Search, later
 
@@ -95,3 +100,9 @@ Details in `docs/` and [`runs.md`](runs.md).
 - **The score formula:** verify the mid-game rules against real games (the oracle can now).
 - **The goal:** a strong bot under a time limit per move, or mainly a research platform? (Online play and human replays are out of scope: integration.md.)
 - **Compute:** this machine (Apple Silicon) for now; anything more decides network size and self-play volume.
+
+## Exploration beyond self-play (notes/runs.md, 2026-12-05)
+
+- [x] **Exploiter, plain:** from main, trained only against frozen main (`--pool-share 1`, one pool network): no exploit in ~4,000 steps; it lost strength instead (42–47% against main). Needs a source of new directions to be worth more compute
+- [ ] **If revisited:** seeded exploiters (styles, gifts) or NeuPL-style conditioning (one network, members trained against different opponent mixes); a design in `design.md` first
+
