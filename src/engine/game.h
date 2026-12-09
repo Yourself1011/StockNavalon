@@ -38,6 +38,14 @@ struct IncomeBonus {
     bool operator==(const IncomeBonus &) const = default;
 };
 
+// A player's style (GameSettings::styles): the unit its search heads for,
+// and how strongly (SearchConfig::styleUnit, styleStrength)
+struct PlayerStyle {
+    UnitTypes::UnitType unit = UnitTypes::UNIT_TYPE_SIZE;  // none
+    double strength = 0;
+    bool operator==(const PlayerStyle &) const = default;
+};
+
 // The engine's rule fixes, in order. Each fix to how the engine plays the
 // game gets the next version, and the engine follows each rule from its
 // version on (GameSettings::follows), so a game recorded under older rules
@@ -362,6 +370,10 @@ struct GameSettings {
     // nothing beyond them: a training variant that makes a side play without
     // what it relies on. Empty for none.
     std::vector<TechSet> bannedTechs;
+    // each player's style: a training variant, no effect on the rules,
+    // public so the network knows what each side is heading for. Empty for
+    // none.
+    std::vector<PlayerStyle> styles;
 };
 
 // The whole game state. Everything refers to everything else by index, so a
@@ -491,6 +503,12 @@ class Game {
     bool banned(int player, TechTypes::TechType tech) const {
         return player >= 0 && player < static_cast<int>(settings.bannedTechs.size()) &&
                settings.bannedTechs[player].test(tech);
+    }
+    // the player's style (GameSettings::styles; unit UNIT_TYPE_SIZE: none)
+    PlayerStyle style(int player) const {
+        return player >= 0 && player < static_cast<int>(settings.styles.size())
+                   ? settings.styles[player]
+                   : PlayerStyle{};
     }
     int income(int player) const;
     int cityIncome(int city) const;

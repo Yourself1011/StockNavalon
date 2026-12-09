@@ -29,7 +29,7 @@ Also exposed: `climatesSeen`, `unexplainedLighthouseFinders`, `tribesWithStartin
 **Inputs,** all public or the viewer's own knowledge:
 - the opponent's published scores (`view.scoreHistory`)
 - which changes the viewer's own actions touched (`effectsInChanges`), the turns the viewer was attacked (`attackedOnTurns`), and the first turn the viewer stood on each tile (`firstOccupied`)
-- the map size, the opponent's head start and capital income (`GameSettings`, public), and whether the viewer has Roads (their roads are open to the opponent)
+- the map size, the opponent's head start, capital income and banned techs (`GameSettings`, public), and whether the viewer has Roads (their roads are open to the opponent)
 
 **Output:** the set of possible tribes. A met opponent's set is just their tribe.
 

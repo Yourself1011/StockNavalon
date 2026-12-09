@@ -1231,34 +1231,34 @@ class SelfPlayConfig:
     def side_banned_techs(self, arg: Sequence[Sequence[TechType]], /) -> None: ...
 
     @property
-    def ban_share(self) -> float:
-        """the share of games with one side banned from what its play relies on"""
+    def style_mirror_share(self) -> float:
+        """the share of games with both sides styled toward the same unit"""
 
-    @ban_share.setter
-    def ban_share(self, arg: float, /) -> None: ...
-
-    @property
-    def ban_cover(self) -> float:
-        """a ban game bans until this share of the reliance is out of reach"""
-
-    @ban_cover.setter
-    def ban_cover(self, arg: float, /) -> None: ...
+    @style_mirror_share.setter
+    def style_mirror_share(self, arg: float, /) -> None: ...
 
     @property
-    def ban_floor(self) -> float:
-        """the share of ban weight spread evenly over every unit tech"""
+    def style_share(self) -> float:
+        """the share of games with one side, at random, styled toward a unit"""
 
-    @ban_floor.setter
-    def ban_floor(self, arg: float, /) -> None: ...
+    @style_share.setter
+    def style_share(self, arg: float, /) -> None: ...
 
     @property
-    def ban_reliance(self) -> list[float]:
+    def style_strength(self) -> float:
+        """a style game's strength"""
+
+    @style_strength.setter
+    def style_strength(self, arg: float, /) -> None: ...
+
+    @property
+    def army_spending(self) -> list[float]:
         """
-        per unit type, what recent armies spent training it: what bans draw from
+        per unit type, what recent armies spent training it: style games' units are drawn by 1 - its share
         """
 
-    @ban_reliance.setter
-    def ban_reliance(self, arg: Sequence[float], /) -> None: ...
+    @army_spending.setter
+    def army_spending(self, arg: Sequence[float], /) -> None: ...
 
     @property
     def side_gift_turns(self) -> list[int]:
@@ -1529,7 +1529,19 @@ class GameRecord:
 
     @property
     def banned(self) -> bool:
-        """whether any player had techs banned (a ban game)"""
+        """whether any player had techs banned"""
+
+    @property
+    def styles(self) -> list[tuple[UnitType, float] | None]:
+        """Per seat, its style: (unit, strength), or None."""
+
+    @property
+    def styled(self) -> bool:
+        """whether any seat had a style (a style game, or a styled match side)"""
+
+    @property
+    def mirror(self) -> bool:
+        """whether both seats had the same style (a style mirror)"""
 
     @property
     def pool_opponent_seat(self) -> int:
@@ -1748,9 +1760,9 @@ class SelfPlaySession:
     def set_fog_share(self, share: float) -> None:
         """The share of games started from now on that have fog."""
 
-    def set_ban_reliance(self, reliance: Sequence[float]) -> None:
+    def set_army_spending(self, spending: Sequence[float]) -> None:
         """
-        What ban games started from now on draw from (SelfPlayConfig.ban_reliance).
+        What style games started from now on draw from (SelfPlayConfig.army_spending).
         """
 
     def finish_after(self, moves: int) -> None:
@@ -1886,7 +1898,7 @@ def play_random_games(games: int, tribes: Sequence[Tribe], type: MapType = MapTy
     Plays random games on generated maps. Returns (winner, turns) for each; winner is -1 if the turn limit came first.
     """
 
-ENCODING_VERSION: int = 18
+ENCODING_VERSION: int = 20
 
 RULES_VERSION: int = 88
 
@@ -1903,9 +1915,9 @@ def record_start(game: Game, map: MapData) -> GameRecord:
     A record of a game about to be played from `game`'s start on `map` (a mirrored game, whose map our generator can't make): moves added with add_move as they're played, then complete_record.
     """
 
-def unit_spending(record: GameRecord) -> list[float]:
+def unit_spending(record: GameRecord, seat: int = -1) -> list[float]:
     """
-    What the game's armies spent training each unit type (stars, per UnitType): what ban games draw from (SelfPlayConfig.ban_reliance).
+    What the game's armies (both, or one seat's) spent training each unit type (stars, per UnitType): what style games draw from (SelfPlayConfig.army_spending).
     """
 
 def complete_record(record: GameRecord) -> None:

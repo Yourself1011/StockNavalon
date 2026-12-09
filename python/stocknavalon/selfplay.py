@@ -209,11 +209,11 @@ class SelfPlay:
         for session in self.sessions:
             session.set_fog_share(share)
 
-    def set_ban_reliance(self, reliance: list[float]):
-        """What ban games started from now on draw from (per unit type, the
-        recent armies' spending on it: SelfPlayConfig.ban_reliance)."""
+    def set_army_spending(self, spending: list[float]):
+        """What style games started from now on draw from (per unit type, the
+        recent armies' spending on it: SelfPlayConfig.army_spending)."""
         for session in self.sessions:
-            session.set_ban_reliance(reliance)
+            session.set_army_spending(spending)
 
     def play(self, model: Network, games: int, progress=None,
              progress_seconds: float = 30.0) -> tuple[list[pe.GameRecord], dict[str, float]]:
@@ -270,7 +270,8 @@ class PoolPlay(SelfPlay):
                  config: pe.SelfPlayConfig, parallel: int = 64, seed: int = 0, gpu_lock=None):
         config = config.copy()
         config.handicap_share = 0.0
-        config.ban_share = 0.0
+        config.style_mirror_share = 0.0
+        config.style_share = 0.0
         config.sides = ["network", "network"]
         config.paired = True
         config.train_sides = [True, False]

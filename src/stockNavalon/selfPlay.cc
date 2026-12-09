@@ -35,21 +35,6 @@ GameRecord newRecord(const SelfPlayConfig &config, std::mt19937_64 &rng) {
     return record;
 }
 
-// the techs the player can ever own, through the game's bans: its own, then
-// whatever Game::canResearch allows from them, until nothing more is
-TechSet reachableTechs(Game game, int player) {
-    TechSet &owned = game.players[player].techs;
-    for (bool grew = true; grew;) {
-        grew = false;
-        for (int t = 0; t < TechTypes::TECH_TYPE_SIZE; t++) {
-            if (game.canResearch(player, static_cast<TechTypes::TechType>(t))) {
-                owned.set(t);
-                grew = true;
-            }
-        }
-    }
-    return owned;
-}
 } // namespace
 
 struct SelfPlaySession::Slot {
@@ -169,58 +154,47 @@ void SelfPlaySession::startGame(Slot &slot) {
             slot.record.bannedTechs[seat] = config.sideBannedTechs[side];
         }
     }
-    // a ban game: one seat banned from what its play relies on
-    if (config.banShare > 0 && !config.banReliance.empty() &&
-        std::bernoulli_distribution(config.banShare)(slot.rng)) {
-        const int seat = static_cast<int>(slot.rng() & 1);
-        slot.record.bannedTechs.resize(2, TechSet{});
-        Game probe = slot.record.start();
-        const TechSet start = probe.players[seat].techs;
-        // reliance per unit type a ban could take away (its tech not owned
-        // from the start), credited to the unit's tech
-        auto reliance = [&](int u) {
-            return u < static_cast<int>(config.banReliance.size()) &&
-                           !start.test(unitInfo(static_cast<UnitTypes::UnitType>(u)).tech)
-                       ? std::max(0.0, config.banReliance[u])
-                       : 0.0;
-        };
-        std::vector<double> weights(TechTypes::TECH_TYPE_SIZE, 0.0);
-        TechSet candidates;
-        double total = 0;
-        for (int u = 0; u < UnitTypes::UNIT_TYPE_SIZE; u++) {
-            TechTypes::TechType tech = unitInfo(static_cast<UnitTypes::UnitType>(u)).tech;
-            if (!start.test(tech)) {
-                candidates.set(tech);
-                weights[tech] += reliance(u);
-                total += reliance(u);
-            }
+    // each side's style, by the seat it plays: a match side's, or a style
+    // game's toward a unit drawn by 1 - its share of the armies' spending
+    for (int side = 0; side < 2; side++) {
+        const std::optional<SearchConfig> &search = config.sideSearch[side];
+        if (search && search->styleUnit != UnitTypes::UNIT_TYPE_SIZE) {
+            slot.record.styles.resize(2);
+            slot.record.styles[side == slot.record.seatZeroSide ? 0 : 1] = {
+                search->styleUnit, search->styleStrength};
         }
-        // the floor: banFloor of the weight spread evenly over the unit techs
-        for (int t = 0; t < TechTypes::TECH_TYPE_SIZE; t++) {
-            if (candidates.test(t)) {
-                weights[t] += config.banFloor * total / static_cast<double>(candidates.count());
+    }
+    if (config.styleMirrorShare + config.styleShare > 0) {
+        const double draw = std::uniform_real_distribution<double>(0, 1)(slot.rng);
+        const bool mirror = draw < config.styleMirrorShare;
+        if (mirror || draw < config.styleMirrorShare + config.styleShare) {
+            double total = 0;
+            for (double spent : config.armySpending) {
+                total += std::max(0.0, spent);
             }
-        }
-        // ban until the units out of reach make up banCover of the reliance
-        for (double covered = 0; total > 0 && covered < config.banCover;) {
-            if (std::accumulate(weights.begin(), weights.end(), 0.0) <= 0) {
-                break;
-            }
-            int tech = std::discrete_distribution<int>(weights.begin(), weights.end())(slot.rng);
-            slot.record.bannedTechs[seat].set(tech);
-            probe.settings.bannedTechs = slot.record.bannedTechs;
-            const TechSet reachable = reachableTechs(probe, seat);
-            covered = 0;
+            // units trained, and boats upgraded from a Raft; no boats on
+            // Drylands, which has next to no water
+            std::vector<double> weights(UnitTypes::UNIT_TYPE_SIZE, 0.0);
             for (int u = 0; u < UnitTypes::UNIT_TYPE_SIZE; u++) {
-                if (!reachable.test(unitInfo(static_cast<UnitTypes::UnitType>(u)).tech)) {
-                    covered += reliance(u) / total;
+                const auto type = static_cast<UnitTypes::UnitType>(u);
+                const bool naval = unitInfo(type).abilities.test(Abilities::WATER);
+                if ((unitInfo(type).trainable || upgradedBoat(type)) &&
+                    !(naval && slot.record.map.type == MapTypes::DRYLANDS)) {
+                    double spent = u < static_cast<int>(config.armySpending.size())
+                                       ? std::max(0.0, config.armySpending[u])
+                                       : 0.0;
+                    weights[u] = 1 - (total > 0 ? spent / total : 0);
                 }
             }
-            // a tech already out of reach is no use banning
-            for (int t = 0; t < TechTypes::TECH_TYPE_SIZE; t++) {
-                if (!reachable.test(t)) {
-                    weights[t] = 0;
-                }
+            const PlayerStyle style{
+                static_cast<UnitTypes::UnitType>(
+                    std::discrete_distribution<int>(weights.begin(), weights.end())(slot.rng)),
+                config.styleStrength};
+            slot.record.styles.assign(2, PlayerStyle{});
+            if (mirror) {
+                slot.record.styles = {style, style};
+            } else {
+                slot.record.styles[slot.rng() & 1] = style;
             }
         }
     }
@@ -374,6 +348,12 @@ void SelfPlaySession::advance(Slot &slot) {
                 config.sideSearch[slot.side] ? *config.sideSearch[slot.side] : config.search;
             SearchConfig search = base;
             search.fullInformation = !slot.record.fog;
+            // the seat's style, a style game's or the match side's
+            if (const PlayerStyle style = game.style(game.currentPlayer);
+                style.unit != UnitTypes::UNIT_TYPE_SIZE) {
+                search.styleUnit = style.unit;
+                search.styleStrength = style.strength;
+            }
             // with fog, the network's beliefs, once per turn: wait for them
             bool fromNetwork = !search.fullInformation && config.networkBeliefs &&
                                config.sides[slot.side] == SideKind::NETWORK;
@@ -877,10 +857,13 @@ GameRecord playGame(const SelfPlayConfig &config, Evaluator &evaluator,
     return session.takeFinished().at(0);
 }
 
-std::vector<double> unitSpending(const GameRecord &record) {
+std::vector<double> unitSpending(const GameRecord &record, int seat) {
     std::vector<double> out(UnitTypes::UNIT_TYPE_SIZE, 0.0);
     for (const RecordedMove &m : record.moves) {
-        if (m.command.type == CommandTypes::TRAIN && m.command.arg >= 0 &&
+        // a boat's upgrade costs its own price (UnitData::cost)
+        const bool spends = m.command.type == CommandTypes::TRAIN ||
+                            m.command.type == CommandTypes::UPGRADE;
+        if ((seat < 0 || m.player == seat) && spends && m.command.arg >= 0 &&
             m.command.arg < UnitTypes::UNIT_TYPE_SIZE) {
             out[m.command.arg] +=
                 unitInfo(static_cast<UnitTypes::UnitType>(m.command.arg)).cost;

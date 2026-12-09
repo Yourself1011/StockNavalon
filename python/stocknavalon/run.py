@@ -76,7 +76,7 @@ FRESH_POSITIONS = 512
 # measure), the current network's side of opponent-pool games, and handicap
 # games (not catch-up ones), so the value's bias on each shows whether those
 # results pull it one way
-FRESH_KINDS = ("self", "pool", "handicap", "banned")
+FRESH_KINDS = ("self", "pool", "handicap", "styled", "mirror")
 
 
 def fresh_kind(game: pe.GameRecord) -> str | None:
@@ -87,7 +87,9 @@ def fresh_kind(game: pe.GameRecord) -> str | None:
         return None
     if game.handicap_leader >= 0:
         return "handicap"
-    return "banned" if game.banned else "self"
+    if game.styled:
+        return "mirror" if game.mirror else "styled"
+    return "self"
 # the self-play worker process's own CPU threads for torch: its network runs
 # on the GPU, so a few are plenty, and more would compete with the run's
 WORKER_TORCH_THREADS = 2
@@ -234,6 +236,8 @@ def pretty(e: dict[str, Any]) -> str:
             )
             + (
                 "armies: " + ", ".join(f"{u} {100 * v:.0f}%" for u, v in e["armies"].items())
+                + (f", styled sides fielding their unit {100 * e['style_fielded']:.0f}%"
+                   if e.get("style_fielded") is not None else "")
                 + "  |  "
                 if e.get("armies")
                 else ""
@@ -619,21 +623,18 @@ def parser() -> argparse.ArgumentParser:
         evaluations=128,
     )
     p.add_argument(
-        "--ban-share",
+        "--style-mirror-share",
         type=float,
         default=0.1,
-        help="share of self-play games where one side, at random, may not "
-        "research techs drawn by how much the network's recent armies spent "
-        "on the units each unlocks (until --ban-cover of that spending is out "
-        "of reach; --ban-floor of the weight goes evenly to every unit tech), "
-        "so it learns to play without "
-        "what it relies on and the other side meets other armies; public, and "
+        help="share of self-play games with both sides styled toward the same "
+        "unit, drawn by 1 - its share of the network's recent armies' spending, "
+        "so it learns to play, and play against, units it neglects; public, and "
         "kept out of the held-out games and the self-play measures",
     )
-    p.add_argument("--ban-cover", type=float, default=0.5,
-                   help="a ban game bans until this share of the armies' spending is out of reach")
-    p.add_argument("--ban-floor", type=float, default=0.05,
-                   help="share of the ban weight spread evenly over every unit tech")
+    p.add_argument("--style-share", type=float, default=0.05,
+                   help="share of self-play games with one side, at random, styled the same way")
+    p.add_argument("--style-strength", type=float, default=0.3,
+                   help="a style game's strength (SearchConfig::styleStrength)")
     p.add_argument(
         "--handicap-share",
         type=float,
@@ -1148,13 +1149,17 @@ def main():
     buffer = pe.ReplayBuffer(args.buffer)
     # the latest games, for the share decided until self-play has its own
     recent: list[pe.GameRecord] = []
+    # games on maps larger than the encoding's (from before --map-sizes
+    # dropped a size) can't be encoded; ban games (2026-12-07 and 08), whose
+    # bans the network no longer sees, don't train
+    fits = lambda g: g.map_size <= encoding.map_size
     if os.path.exists(records_path):
-        recent = pe.load_records(records_path)
+        recent = [g for g in pe.load_records(records_path) if fits(g) and not g.banned]
         buffer.add(recent)
     holdout_path = os.path.join(args.dir, "holdout.txt")
     holdout = pe.ReplayBuffer(100_000)
     if os.path.exists(holdout_path):
-        holdout.add(pe.load_records(holdout_path))
+        holdout.add([g for g in pe.load_records(holdout_path) if fits(g)])
     log(
         args.dir,
         {
@@ -1580,6 +1585,8 @@ def status(
         "crazy_pool": player.crazy_pool(),
         # the latest ordinary games' armies: the top unit types by spending
         "armies": player.armies(),
+        # the share of the latest styled sides that trained their unit
+        "style_fielded": player.style_fielded(),
         "commands_per_turn": (
             None
             if player.commands_per_turn() is None
@@ -1656,7 +1663,7 @@ class SelfPlayThread(threading.Thread):
             g.winner >= 0
             for g in recent
             if g.handicap_leader < 0 and not g.catch_up and g.pool_opponent_seat < 0
-            and not g.banned
+            and not g.styled
         ]
         decided = decided[-worker.RECENT_GAMES :]
         if args.self_play_process:
@@ -1842,6 +1849,12 @@ class SelfPlayThread(threading.Thread):
         the top unit types' shares."""
         with self._lock:
             return None if self._measures is None else self._measures.get("armies")
+
+    def style_fielded(self) -> float | None:
+        """The share of the latest style games' styled sides that trained
+        their style's unit."""
+        with self._lock:
+            return None if self._measures is None else self._measures.get("style_fielded")
 
     def crazy_pool(self) -> dict | None:
         """The Crazy pool games (worker.CrazyPool): played, running, dropped."""

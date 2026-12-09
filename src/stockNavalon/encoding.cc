@@ -249,7 +249,7 @@ int planeCount(const EncodingConfig &config) {
 }
 
 int globalCount(const EncodingConfig &config) {
-    return 64 + MapTypes::MAP_TYPE_SIZE + (17 + TechTypes::TECH_TYPE_SIZE) * config.players +
+    return 64 + MapTypes::MAP_TYPE_SIZE + (17 + UnitTypes::UNIT_TYPE_SIZE) * config.players +
            45 * (config.players - 1);
 }
 
@@ -661,10 +661,12 @@ void encodeState(const Game &game, int player, const EncodingConfig &config,
                    ? (view.capitalIncome[seat(k)] - Rules::CAPITAL_INCOME) / 30.0f
                    : 0.0f;
     }
-    // each relative player's banned techs (public), a training variant's
+    // each relative player's style (public), a training variant's: its
+    // strength at the unit it heads for
     for (int k = 0; k < P; k++) {
-        for (int t = 0; t < TechTypes::TECH_TYPE_SIZE; t++) {
-            *g++ = seat(k) < players && view.bannedTechs[seat(k)].test(t) ? 1.0f : 0.0f;
+        const PlayerStyle style = seat(k) < players ? view.styles[seat(k)] : PlayerStyle{};
+        for (int u = 0; u < UnitTypes::UNIT_TYPE_SIZE; u++) {
+            *g++ = u == style.unit ? static_cast<float>(style.strength) : 0.0f;
         }
     }
     laps.mark(profiling::ENCODE_GLOBALS);

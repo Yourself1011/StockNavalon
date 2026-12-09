@@ -94,6 +94,8 @@ struct GameRecord {
     std::vector<IncomeBonus> incomeBonuses;
     // each seat's banned techs (GameSettings::bannedTechs); empty for none
     std::vector<TechSet> bannedTechs;
+    // each seat's style (GameSettings::styles); empty for none
+    std::vector<PlayerStyle> styles;
     // a catch-up game, whether or not the boost was ever given: its value
     // targets only count from the boost on (valueCounts)
     bool catchUp = false;

@@ -113,11 +113,13 @@ TEST_CASE("a mirrored game's record keeps its own map and its forced outcomes") 
     forced.daggers = std::vector<std::pair<int, int>>{{20, 1}, {21, 6}};
     GameRecord saved = r;
     saved.bannedTechs = {TechSet{}.set(TechTypes::ARCHERY), TechSet{}};
+    saved.styles = {PlayerStyle{}, PlayerStyle{UnitTypes::KNIGHT, 0.3}};
     saved.moves[0].forced = forced;
     saved.moves[1].revealed = std::make_pair(1, std::vector<int>{40, 41});
     GameRecord loaded = recordsFromText(recordsToText({saved, records[0]})).at(0);
     REQUIRE(loaded.fixedMap.has_value());
     CHECK(loaded.bannedTechs == saved.bannedTechs);
+    CHECK(loaded.styles == saved.styles);
     CHECK(loaded.fixedMap->tiles == r.fixedMap->tiles);
     CHECK(loaded.fixedMap->capitals == r.fixedMap->capitals);
     CHECK(sameMoves(loaded, saved));
@@ -135,6 +137,10 @@ TEST_CASE("a mirrored game's record keeps its own map and its forced outcomes") 
     for (std::size_t i = 1; i < loaded.moves.size(); i++) {
         CHECK_FALSE(loaded.moves[i].forced.has_value());
     }
+    // a gift game (encoding 19) is dropped, the records alongside kept
+    std::string text = recordsToText({saved, records[0]});
+    text.insert(text.find(" bans "), " gifts 2 0 6");
+    CHECK(recordsFromText(text).size() == 1);
     // an ordinary record alongside reads as before
     GameRecord plain = recordsFromText(recordsToText({saved, records[0]})).at(1);
     CHECK_FALSE(plain.fixedMap.has_value());
@@ -247,19 +253,10 @@ TEST_CASE("a side's banned techs follow it to its seat, and it never researches 
     }
 }
 
-TEST_CASE("ban games ban one seat from what the armies rely on") {
-    SelfPlayConfig config;
-    config.search.simulations = 8;
-    config.quickSimulations = 4;
-    config.maxTurns = 3;
-    config.banShare = 1.0;
-    config.banFloor = 0;
-    // the armies spend only on archers: Archery is what gets banned
-    config.banReliance.assign(UnitTypes::UNIT_TYPE_SIZE, 0.0);
-    config.banReliance[UnitTypes::ARCHER] = 30;
-    config.banReliance[UnitTypes::WARRIOR] = 50;  // needs no tech: never banned
-    const TechTypes::TechType archery = unitInfo(UnitTypes::ARCHER).tech;
-    SelfPlaySession session(config, 8, 8, 17);
+namespace {
+// a finished session's records, played by the score evaluator
+std::vector<GameRecord> playSession(const SelfPlayConfig &config, int games, std::uint64_t seed) {
+    SelfPlaySession session(config, 8, games, seed);
     ScoreEvaluator evaluator;
     std::vector<Evaluation> results;
     while (!session.done()) {
@@ -270,112 +267,85 @@ TEST_CASE("ban games ban one seat from what the armies rely on") {
         evaluator.evaluate(requests, results);
         session.submit(results);
     }
-    int banned = 0;
-    for (const GameRecord &r : session.takeFinished()) {
-        REQUIRE(r.bannedTechs.size() == 2);
-        int seats = 0;
+    return session.takeFinished();
+}
+} // namespace
+
+TEST_CASE("style games: both seats or one styled toward a unit the armies neglect") {
+    SelfPlayConfig config;
+    config.search.simulations = 8;
+    config.quickSimulations = 4;
+    config.maxTurns = 1;
+    config.styleMirrorShare = 0.5;
+    config.styleShare = 0.5;
+    // the armies spend only on archers: weight 0, never drawn
+    config.armySpending.assign(UnitTypes::UNIT_TYPE_SIZE, 0.0);
+    config.armySpending[UnitTypes::ARCHER] = 100;
+    int mirrors = 0, ones = 0, naval = 0;
+    std::set<int> units;
+    std::vector<GameRecord> records = playSession(config, 48, 37);
+    for (const GameRecord &r : records) {
+        REQUIRE(r.styles.size() == 2);
+        int styled = 0;
         for (int seat = 0; seat < 2; seat++) {
-            const TechSet &b = r.bannedTechs[seat];
-            CHECK((b.none() || b == TechSet{}.set(archery)));
-            seats += b.any();
-            // never the tribe's starting tech
-            if (b.any()) {
-                CHECK(tribeData[r.map.tribes[seat]].startTech != archery);
+            const PlayerStyle &s = r.styles[seat];
+            if (s.unit == UnitTypes::UNIT_TYPE_SIZE) {
+                continue;
             }
+            styled++;
+            CHECK(s.unit != UnitTypes::ARCHER);
+            CHECK((unitInfo(s.unit).trainable || upgradedBoat(s.unit)));
+            // no boats on Drylands
+            if (r.map.type == MapTypes::DRYLANDS) {
+                CHECK_FALSE(unitInfo(s.unit).abilities.test(Abilities::WATER));
+            }
+            naval += upgradedBoat(s.unit);
+            CHECK(s.strength == doctest::Approx(0.3));
+            units.insert(s.unit);
         }
-        CHECK(seats <= 1);
-        banned += seats;
+        CHECK(styled >= 1);
+        if (styled == 2) {
+            CHECK(r.styles[0] == r.styles[1]);
+        }
+        mirrors += styled == 2;
+        ones += styled == 1;
+        // public, kept in the record, and the record replays
+        Game game = r.start();
+        CHECK(makeView(game, 0).styles == r.styles);
+        CHECK(r.replaysLegally());
     }
-    CHECK(banned >= 5);
-    // what a game's armies spent, by unit type
+    CHECK(mirrors >= 6);
+    CHECK(ones >= 6);
+    CHECK(units.size() >= 4);
+    CHECK(naval >= 2);
+    // what a game's armies spent, by unit type, both seats' or one's
     GameRecord trained;
     trained.moves.push_back({.player = 0, .command = {CommandTypes::TRAIN, 3, -1, UnitTypes::ARCHER}});
     trained.moves.push_back({.player = 1, .command = {CommandTypes::TRAIN, 5, -1, UnitTypes::ARCHER}});
     std::vector<double> spent = unitSpending(trained);
     CHECK(spent[UnitTypes::ARCHER] == 2 * unitInfo(UnitTypes::ARCHER).cost);
     CHECK(spent[UnitTypes::WARRIOR] == 0);
+    CHECK(unitSpending(trained, 1)[UnitTypes::ARCHER] == unitInfo(UnitTypes::ARCHER).cost);
+    // an upgrade spends the boat's price
+    trained.moves.push_back({.player = 1, .command = {CommandTypes::UPGRADE, 7, -1, UnitTypes::RAMMER}});
+    CHECK(unitSpending(trained, 1)[UnitTypes::RAMMER] == unitInfo(UnitTypes::RAMMER).cost);
 }
 
-TEST_CASE("ban games ban until most of the reliance is out of reach") {
+TEST_CASE("a match side's style follows it to its seat") {
     SelfPlayConfig config;
     config.search.simulations = 8;
     config.quickSimulations = 4;
     config.maxTurns = 1;
-    config.banShare = 1.0;
-    config.banFloor = 0;
-    config.banCover = 0.7;
-    // two favourites, each half the spending: one ban covers only half
-    config.banReliance.assign(UnitTypes::UNIT_TYPE_SIZE, 0.0);
-    config.banReliance[UnitTypes::ARCHER] = 30;
-    config.banReliance[UnitTypes::RIDER] = 30;
-    const TechTypes::TechType archery = unitInfo(UnitTypes::ARCHER).tech;
-    const TechTypes::TechType riding = unitInfo(UnitTypes::RIDER).tech;
-    SelfPlaySession session(config, 8, 16, 23);
-    ScoreEvaluator evaluator;
-    std::vector<Evaluation> results;
-    while (!session.done()) {
-        const std::vector<EvalRequest> &requests = session.pending();
-        if (requests.empty()) {
-            break;
-        }
-        evaluator.evaluate(requests, results);
-        session.submit(results);
+    SearchConfig styled = config.search;
+    styled.styleUnit = UnitTypes::KNIGHT;
+    styled.styleStrength = 0.3;
+    config.sideSearch[1] = styled;
+    for (const GameRecord &r : playSession(config, 4, 41)) {
+        REQUIRE(r.styles.size() == 2);
+        const int seat = r.seatZeroSide == 1 ? 0 : 1;
+        CHECK(r.styles[seat] == PlayerStyle{UnitTypes::KNIGHT, 0.3});
+        CHECK(r.styles[1 - seat].unit == UnitTypes::UNIT_TYPE_SIZE);
     }
-    int both = 0;
-    for (const GameRecord &r : session.takeFinished()) {
-        REQUIRE(r.bannedTechs.size() == 2);
-        for (int seat = 0; seat < 2; seat++) {
-            if (r.bannedTechs[seat].none()) {
-                continue;
-            }
-            // whichever of the two the tribe doesn't start with, and no more
-            const TechTypes::TechType start = tribeData[r.map.tribes[seat]].startTech;
-            TechSet expected;
-            for (TechTypes::TechType t : {archery, riding}) {
-                if (t != start) {
-                    expected.set(t);
-                }
-            }
-            CHECK(r.bannedTechs[seat] == expected);
-            both += expected.count() == 2;
-        }
-    }
-    CHECK(both >= 8);
-}
-
-TEST_CASE("the ban floor sometimes bans a tech the armies don't use") {
-    SelfPlayConfig config;
-    config.search.simulations = 8;
-    config.quickSimulations = 4;
-    config.maxTurns = 1;
-    config.banShare = 1.0;
-    config.banFloor = 1.0;  // as much weight spread evenly as the reliance has
-    config.banReliance.assign(UnitTypes::UNIT_TYPE_SIZE, 0.0);
-    config.banReliance[UnitTypes::ARCHER] = 30;
-    const TechTypes::TechType archery = unitInfo(UnitTypes::ARCHER).tech;
-    SelfPlaySession session(config, 8, 16, 29);
-    ScoreEvaluator evaluator;
-    std::vector<Evaluation> results;
-    while (!session.done()) {
-        const std::vector<EvalRequest> &requests = session.pending();
-        if (requests.empty()) {
-            break;
-        }
-        evaluator.evaluate(requests, results);
-        session.submit(results);
-    }
-    int others = 0;
-    for (const GameRecord &r : session.takeFinished()) {
-        for (int seat = 0; seat < 2; seat++) {
-            const TechSet &b = r.bannedTechs[seat];
-            // bans go on until Archery is out of reach
-            if (b.any()) {
-                CHECK(b.test(archery));
-            }
-            others += b.count() > 1;
-        }
-    }
-    CHECK(others >= 2);
 }
 
 TEST_CASE("a record saved before diplomacy introduced the sender replays without it") {
@@ -1503,7 +1473,7 @@ TEST_CASE("handicap games: one side's head start, recorded, replayed and encoded
     std::filesystem::remove(path);
     EncodingConfig enc;
     // the end of the global vector before the players' bans
-    const int G = globalCount(enc) - 2 * TechTypes::TECH_TYPE_SIZE;
+    const int G = globalCount(enc) - 2 * UnitTypes::UNIT_TYPE_SIZE;
     for (std::size_t g = 0; g < records.size(); g++) {
         const GameRecord &r = records[g];
         REQUIRE(r.headStart.size() == 2);
@@ -1559,7 +1529,7 @@ TEST_CASE("handicap games by income: one side's capital earns more, recorded and
     std::filesystem::remove(path);
     EncodingConfig enc;
     // the end of the global vector before the players' bans
-    const int G = globalCount(enc) - 2 * TechTypes::TECH_TYPE_SIZE;
+    const int G = globalCount(enc) - 2 * UnitTypes::UNIT_TYPE_SIZE;
     for (std::size_t g = 0; g < records.size(); g++) {
         const GameRecord &r = records[g];
         REQUIRE(r.capitalIncome.size() == 2);

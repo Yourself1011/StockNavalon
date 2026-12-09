@@ -15,7 +15,7 @@ Game GameRecord::start() const {
                 {.seed = gameSeed, .peaceTreaties = peaceTreaties,
                  .rulesVersion = rulesVersion,
                  .headStart = headStart, .capitalIncome = capitalIncome,
-                 .incomeBonuses = incomeBonuses, .bannedTechs = bannedTechs});
+                 .incomeBonuses = incomeBonuses, .bannedTechs = bannedTechs, .styles = styles});
 }
 
 void completeRecord(GameRecord &r) {
@@ -307,6 +307,13 @@ void writeRecords(std::ostream &out, const std::vector<GameRecord> &records) {
                 out << ' ' << banned.to_ullong();
             }
         }
+        // each seat's style: its unit and strength
+        if (!r.styles.empty()) {
+            out << " styles " << r.styles.size();
+            for (const PlayerStyle &style : r.styles) {
+                out << ' ' << style.unit << ' ' << style.strength;
+            }
+        }
         if (r.fixedMap) {
             out << " map ";
             writeMap(out, *r.fixedMap);
@@ -405,7 +412,7 @@ std::vector<GameRecord> readRecords(std::istream &in, const std::string &path) {
                 header >> cities;
             }
         }
-        bool rootValues = false, forcedMoves = false;
+        bool rootValues = false, forcedMoves = false, dropped = false;
         if (int flag; header >> flag) {
             rootValues = flag != 0;
         }
@@ -470,14 +477,32 @@ std::vector<GameRecord> readRecords(std::istream &in, const std::string &path) {
                     while (header >> next) {
                         if (next == "forced") {
                             forcedMoves = true;
-                        } else if (next == "bans") {
+                        } else if (next == "bans" || next == "gifts") {
+                            // gifted techs (2026-12-08, encoding 19): a gift
+                            // game no longer replays as played, so it's dropped
+                            std::vector<TechSet> sets;
                             std::size_t seats;
                             header >> seats;
-                            r.bannedTechs.resize(seats);
-                            for (TechSet &banned : r.bannedTechs) {
+                            sets.resize(seats);
+                            for (TechSet &set : sets) {
                                 unsigned long long bits;
                                 header >> bits;
-                                banned = TechSet(bits);
+                                set = TechSet(bits);
+                            }
+                            if (next == "bans") {
+                                r.bannedTechs = sets;
+                            } else {
+                                dropped = std::any_of(sets.begin(), sets.end(),
+                                                      [](const TechSet &s) { return s.any(); });
+                            }
+                        } else if (next == "styles") {
+                            std::size_t seats;
+                            header >> seats;
+                            r.styles.resize(seats);
+                            for (PlayerStyle &style : r.styles) {
+                                int unit;
+                                header >> unit >> style.strength;
+                                style.unit = static_cast<UnitTypes::UnitType>(unit);
                             }
                         } else if (next == "map") {
                             r.fixedMap = parseMap(header);
@@ -530,7 +555,9 @@ std::vector<GameRecord> readRecords(std::istream &in, const std::string &path) {
         if (!in) {
             throw std::runtime_error("Truncated record file " + path);
         }
-        records.push_back(std::move(r));
+        if (!dropped) {
+            records.push_back(std::move(r));
+        }
     }
     return records;
 }

@@ -75,6 +75,8 @@ struct PlayerView {
     std::vector<int> capitalIncome;
     // each player's banned techs (GameSettings::bannedTechs), public
     std::vector<TechSet> bannedTechs;
+    // each player's style (GameSettings::styles), public
+    std::vector<PlayerStyle> styles;
     // the player's own
     int stars;
     int income;

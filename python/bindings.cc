@@ -840,14 +840,14 @@ void bindConfigs(nb::module_ &m) {
                 }
             },
             "per side, the techs it may not research (nor anything beyond them)")
-        .def_rw("ban_share", &SelfPlayConfig::banShare,
-                "the share of games with one side banned from what its play relies on")
-        .def_rw("ban_cover", &SelfPlayConfig::banCover,
-                "a ban game bans until this share of the reliance is out of reach")
-        .def_rw("ban_floor", &SelfPlayConfig::banFloor,
-                "the share of ban weight spread evenly over every unit tech")
-        .def_rw("ban_reliance", &SelfPlayConfig::banReliance,
-                "per unit type, what recent armies spent training it: what bans draw from")
+        .def_rw("style_mirror_share", &SelfPlayConfig::styleMirrorShare,
+                "the share of games with both sides styled toward the same unit")
+        .def_rw("style_share", &SelfPlayConfig::styleShare,
+                "the share of games with one side, at random, styled toward a unit")
+        .def_rw("style_strength", &SelfPlayConfig::styleStrength, "a style game's strength")
+        .def_rw("army_spending", &SelfPlayConfig::armySpending,
+                "per unit type, what recent armies spent training it: style games' units "
+                "are drawn by 1 - its share")
         .def_rw("side_gift_turns", &SelfPlayConfig::sideGiftTurns,
                 "per side, the turn a styled side is given its unit's tech path (-1: none)")
         .def_rw("map_sizes", &SelfPlayConfig::mapSizes,
@@ -976,7 +976,34 @@ void bindSearch(nb::module_ &m) {
                 return std::any_of(r.bannedTechs.begin(), r.bannedTechs.end(),
                                    [](const TechSet &b) { return b.any(); });
             },
-            "whether any player had techs banned (a ban game)")
+            "whether any player had techs banned")
+        .def_prop_ro(
+            "styles",
+            [](const GameRecord &r) {
+                std::vector<std::optional<std::pair<UnitTypes::UnitType, double>>> out;
+                for (const PlayerStyle &s : r.styles) {
+                    out.push_back(s.unit == UnitTypes::UNIT_TYPE_SIZE
+                                      ? std::nullopt
+                                      : std::optional(std::pair(s.unit, s.strength)));
+                }
+                return out;
+            },
+            "Per seat, its style: (unit, strength), or None.")
+        .def_prop_ro(
+            "styled",
+            [](const GameRecord &r) {
+                return std::any_of(r.styles.begin(), r.styles.end(), [](const PlayerStyle &s) {
+                    return s.unit != UnitTypes::UNIT_TYPE_SIZE;
+                });
+            },
+            "whether any seat had a style (a style game, or a styled match side)")
+        .def_prop_ro(
+            "mirror",
+            [](const GameRecord &r) {
+                return r.styles.size() == 2 && r.styles[0].unit != UnitTypes::UNIT_TYPE_SIZE &&
+                       r.styles[0] == r.styles[1];
+            },
+            "whether both seats had the same style (a style mirror)")
         .def_rw("pool_opponent_seat", &GameRecord::poolOpponentSeat,
                 "In an opponent-pool game, the seat the earlier network "
                 "played; -1 otherwise.")
@@ -1337,8 +1364,8 @@ void bindSearch(nb::module_ &m) {
              "starts no more. Call after submitting, before the next pending.")
         .def("set_fog_share", &SelfPlaySession::setFogShare, "share"_a,
              "The share of games started from now on that have fog.")
-        .def("set_ban_reliance", &SelfPlaySession::setBanReliance, "reliance"_a,
-             "What ban games started from now on draw from (SelfPlayConfig.ban_reliance).")
+        .def("set_army_spending", &SelfPlaySession::setArmySpending, "spending"_a,
+             "What style games started from now on draw from (SelfPlayConfig.army_spending).")
         .def("finish_after", &SelfPlaySession::finishAfter, "moves"_a,
              "Gives every game still being played this many more commands, "
              "then ends it scored by the lead; starts no more games.")
@@ -1812,9 +1839,9 @@ void bindEncoding(nb::module_ &m) {
         "A record of a game about to be played from `game`'s start on `map` (a "
         "mirrored game, whose map our generator can't make): moves added with "
         "add_move as they're played, then complete_record.");
-    m.def("unit_spending", &unitSpending, "record"_a,
-          "What the game's armies spent training each unit type (stars, per UnitType): "
-          "what ban games draw from (SelfPlayConfig.ban_reliance).");
+    m.def("unit_spending", &unitSpending, "record"_a, "seat"_a = -1,
+          "What the game's armies (both, or one seat's) spent training each unit type "
+          "(stars, per UnitType): what style games draw from (SelfPlayConfig.army_spending).");
     m.def("complete_record", &completeRecord, "record"_a,
           "Fills in a record's outcome and targets by replaying it (completeRecord), as "
           "self-play does when a game ends.");

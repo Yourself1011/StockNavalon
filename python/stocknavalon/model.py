@@ -187,6 +187,11 @@ NEWER_HEADS = ("score_lead.", "territory.", "unexplored.", "economy.", "short_te
 # what it did. The same for the layers reading the pooled board
 # (Network.pooled_inputs), which gained the size-scaled mean: 0 at 11x11.
 WIDER_INPUTS = ("globals.weight", "stem.weight")
+# global vectors whose last inputs have since been dropped: the banned and
+# gifted techs (encoding versions 18 and 19), 0 in every ordinary game, so
+# without their columns the network computes what it did there. By the saved
+# width (two players), the inputs kept; the new ones are then widened in.
+DROPPED_GLOBALS = {201: 149, 253: 149}
 
 
 # heads over a count up to the map's area (the opponent's explored tiles, a
@@ -212,7 +217,8 @@ def load_weights(model: nn.Module, weights: dict, widened_out: list | None = Non
     missing or a different shape (the unexplored head gained AquaCrop,
     encoding version 16; those weights are dropped and relearned) and the
     layers in WIDER_INPUTS and the network's pooled_inputs to have fewer
-    inputs, and the AREA_COUNT_HEADS to be made at another map size. Returns
+    inputs (or, by DROPPED_GLOBALS, inputs since dropped), and the
+    AREA_COUNT_HEADS to be made at another map size. Returns
     the keys not loaded as they are: missing, reshaped, or widened; those
     only widened or resized (their saved weights kept) also go into
     `widened_out` if given."""
@@ -229,6 +235,11 @@ def load_weights(model: nn.Module, weights: dict, widened_out: list | None = Non
                 weights[key] = fit_counts(saved.reshape(k, -1, *rest), now.shape[0] // k,
                                           fill).reshape(-1, *rest)
                 widened.append(key)
+    saved, now = weights.get("globals.weight"), current.get("globals.weight")
+    if (saved is not None and now is not None and saved.shape[1] != now.shape[1]
+            and saved.shape[1] in DROPPED_GLOBALS):
+        weights["globals.weight"] = saved[:, :DROPPED_GLOBALS[saved.shape[1]]]
+        widened.append("globals.weight")
     for key in WIDER_INPUTS + tuple(getattr(model, "pooled_inputs", ())):
         saved, now = weights.get(key), current.get(key)
         if (saved is not None and now is not None and saved.shape[0] == now.shape[0]

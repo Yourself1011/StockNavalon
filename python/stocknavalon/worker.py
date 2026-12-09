@@ -82,9 +82,9 @@ def self_play_settings(args: argparse.Namespace, fog_share: float) -> pe.SelfPla
         quick_simulations=args.quick_simulations,
         threads=args.session_threads,
         handicap_share=args.handicap_share,
-        ban_share=getattr(args, "ban_share", 0.0),
-        ban_cover=getattr(args, "ban_cover", 0.5),
-        ban_floor=getattr(args, "ban_floor", 0.05),
+        style_mirror_share=getattr(args, "style_mirror_share", 0.0),
+        style_share=getattr(args, "style_share", 0.0),
+        style_strength=getattr(args, "style_strength", 0.3),
         handicap_stars=args.handicap_stars,
         handicap_income_share=args.handicap_income_share,
         handicap_income=args.handicap_income,
@@ -154,8 +154,10 @@ class Worker:
         # ("leader"), the other ("trailing"), or nobody
         self._handicap = collections.deque(maxlen=RECENT_GAMES)
         # what each of the latest ordinary games' armies spent on each unit
-        # type (pe.unit_spending): the army mix, and what ban games draw from
+        # type (pe.unit_spending): the army mix, and what style games draw from
         self._spending = collections.deque(maxlen=RECENT_GAMES)
+        # whether each of the latest styled sides trained its style's unit
+        self._fielded = collections.deque(maxlen=RECENT_GAMES)
         # opponent-pool games: how the current network did in each (1 won,
         # 0 lost, 0.5 neither), and the games played of each kind
         self._pool = collections.deque(maxlen=RECENT_GAMES)
@@ -256,6 +258,8 @@ class Worker:
             total = float(spent.sum()) or 1.0
             out["armies"] = {pe.UnitType(u).name.lower(): round(float(spent[u]) / total, 3)
                              for u in np.argsort(-spent)[:4] if spent[u] > 0}
+        if self._fielded:
+            out["style_fielded"] = round(float(np.mean(self._fielded)), 3)
         return out
 
     def _play_pool(self, runner: PoolPlay, outbox) -> bool:
@@ -343,19 +347,23 @@ class Worker:
             # games train, but aren't held out
             kept, held = [], []
             ordinary = [g for g in games
-                        if g.handicap_leader < 0 and not g.catch_up and not g.banned]
+                        if g.handicap_leader < 0 and not g.catch_up and not g.styled]
             for g in games:
                 self.finished += 1
                 every = self.args.holdout_every
                 hold = (every and self.finished % every == 0 and g.handicap_leader < 0
-                        and not g.catch_up and not g.banned)
+                        and not g.catch_up and not g.styled)
                 (held if hold else kept).append(g)
             outbox.put(("games", pe.records_to_text(kept), pe.records_to_text(held),
                         len(games), int(stats["evaluated"]) - counted[0]))
-            # what ordinary games' armies spend, for what ban games draw from
+            # whether each styled side trained its unit at all
+            self._fielded.extend(
+                pe.unit_spending(g, seat)[int(style[0])] > 0
+                for g in games for seat, style in enumerate(g.styles) if style)
+            # what ordinary games' armies spend, for what style games draw from
             self._spending.extend(pe.unit_spending(g) for g in ordinary)
             if self._spending:
-                runner.set_ban_reliance(np.mean(self._spending, axis=0).tolist())
+                runner.set_army_spending(np.mean(self._spending, axis=0).tolist())
             self._decided.extend(g.winner >= 0 for g in ordinary)
             self._stalled.extend(g.stalled for g in ordinary)
             # every seat plays each turn

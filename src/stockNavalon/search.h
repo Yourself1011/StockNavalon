@@ -89,8 +89,9 @@ struct SearchConfig {
     // `styleUnit` (styleProgress) more, so it heads for that unit as far as
     // that outweighs what the value loses. Like the tie-breaks, only the
     // choice of moves uses it; the values stay pure. For opponents that make
-    // the network meet strategies it doesn't play itself, never for a side
-    // whose moves train. With Gumbel, the style's own moves (advancesStyle)
+    // the network meet strategies it doesn't play itself, and for style
+    // games, whose styled sides train with the style in the network's input
+    // (GameSettings::styles). With Gumbel, the style's own moves (advancesStyle)
     // are always root candidates. UNIT_TYPE_SIZE: none.
     UnitTypes::UnitType styleUnit = UnitTypes::UNIT_TYPE_SIZE;
     double styleStrength = 0;
@@ -459,14 +460,20 @@ SearchResult search(const Game &game, const Beliefs &beliefs,
                     Evaluator &evaluator, const SearchConfig &config,
                     std::uint64_t seed);
 
+// Whether a unit is a boat made by upgrading a Raft (Rules::UPGRADABLE_BOAT),
+// so that fielding it goes by way of a Port and a Raft
+bool upgradedBoat(UnitTypes::UnitType unit);
 // A player's progress toward fielding `unit`, in [0, 1]: half the share of
 // the techs on the unit's tech path they own (all of it when it needs none),
 // half the share of their army's worth (the units' costs) in that unit (as a
-// boat's passenger too)
+// boat's passenger too). For an upgraded boat, a third each: the techs on its
+// path and the Port's, owning a Port, and the army's worth in that boat (other
+// Raft-family boats, on the way to it, counting half).
 double styleProgress(const Game &game, int player, UnitTypes::UnitType unit);
 // Whether a command is one of the style's own: training `unit`, or research
-// on its tech path. A styled Gumbel root always has these among its
-// candidates.
+// on its tech path; for an upgraded boat also building a Port, research on
+// the Port's path and upgrading to it. A styled Gumbel root always has these
+// among its candidates.
 bool advancesStyle(const Command &command, UnitTypes::UnitType unit);
 
 // Whether the player to move sees each of the search's tree roots exactly as

@@ -570,42 +570,76 @@ void BatchedSearch::refresh(Tree &tree, int n) {
         static_cast<float>((node.utility + visited * meanUtility) / (1 + visited));
 }
 
-bool advancesStyle(const Command &command, UnitTypes::UnitType unit) {
-    if (command.type == CommandTypes::TRAIN) {
-        return command.arg == unit;
-    }
-    if (command.type == CommandTypes::RESEARCH) {
-        for (TechTypes::TechType t = unitInfo(unit).tech; t != TechTypes::BASIC;
-             t = techData[t].parent) {
-            if (command.arg == t) {
-                return true;
-            }
+bool upgradedBoat(UnitTypes::UnitType unit) {
+    return isRaftFamily(unit) && unit != Rules::UPGRADABLE_BOAT;
+}
+
+namespace {
+// the techs a style's unit needs: its own tech's path, and for an upgraded
+// boat the Port's too
+TechSet styleTechs(UnitTypes::UnitType unit) {
+    TechSet techs;
+    auto add = [&](TechTypes::TechType t) {
+        for (; t != TechTypes::BASIC; t = techData[t].parent) {
+            techs.set(t);
         }
+    };
+    add(unitInfo(unit).tech);
+    if (upgradedBoat(unit)) {
+        add(improvementInfo(ImprovementTypes::PORT).tech);
     }
-    return false;
+    return techs;
+}
+} // namespace
+
+bool advancesStyle(const Command &command, UnitTypes::UnitType unit) {
+    switch (command.type) {
+    case CommandTypes::TRAIN:
+        return command.arg == unit;
+    case CommandTypes::RESEARCH:
+        return command.arg >= 0 && command.arg < TechTypes::TECH_TYPE_SIZE &&
+               styleTechs(unit).test(command.arg);
+    case CommandTypes::BUILD:
+        return upgradedBoat(unit) && command.arg == ImprovementTypes::PORT;
+    case CommandTypes::UPGRADE:
+        return upgradedBoat(unit) && command.arg == unit;
+    default:
+        return false;
+    }
 }
 
 double styleProgress(const Game &game, int player, UnitTypes::UnitType unit) {
     const Player &me = game.players[player];
-    int path = 0, owned = 0;
-    for (TechTypes::TechType t = unitInfo(unit).tech; t != TechTypes::BASIC;
-         t = techData[t].parent) {
-        path++;
-        owned += me.hasTech(t);
+    const TechSet path = styleTechs(unit);
+    int owned = 0;
+    for (int t = 0; t < TechTypes::TECH_TYPE_SIZE; t++) {
+        owned += path.test(t) && me.hasTech(static_cast<TechTypes::TechType>(t));
     }
+    const bool boat = upgradedBoat(unit);
     // the army by its worth (the units' own costs, as the score counts them),
-    // so a costly unit counts for what was put into it
-    int worth = 0, theirs = 0;
+    // so a costly unit counts for what was put into it; for a boat, the
+    // others of its family count half, being on the way to it
+    int worth = 0;
+    double theirs = 0;
     for (const Unit &u : game.units) {
         if (u.alive && u.owner == player) {
             int cost = unitScoreOf(u.type, u.passenger);
             worth += cost;
-            theirs += u.type == unit || u.passenger == unit ? cost : 0;
+            theirs += u.type == unit || u.passenger == unit ? cost
+                      : boat && isRaftFamily(u.type)        ? 0.5 * cost
+                                                            : 0.0;
         }
     }
-    double techs = path ? static_cast<double>(owned) / path : 1.0;
-    double army = worth ? static_cast<double>(theirs) / worth : 0.0;
-    return 0.5 * (techs + army);
+    double techs = path.any() ? static_cast<double>(owned) / path.count() : 1.0;
+    double army = worth ? theirs / worth : 0.0;
+    if (!boat) {
+        return 0.5 * (techs + army);
+    }
+    bool port = false;
+    for (int t = 0; t < static_cast<int>(game.tiles.size()) && !port; t++) {
+        port = game.tiles[t].building == ImprovementTypes::PORT && game.tileOwner(t) == player;
+    }
+    return (techs + (port ? 1.0 : 0.0) + army) / 3.0;
 }
 
 float BatchedSearch::utilityOf(float value, float scoreLead, float turnsLeft) const {

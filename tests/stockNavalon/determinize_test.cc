@@ -47,14 +47,14 @@ bool sameGame(const Game &a, const Game &b) {
            a.currentPlayer == b.currentPlayer;
 }
 
-Game randomGame(std::uint64_t seed, int commands) {
+Game randomGame(std::uint64_t seed, int commands, std::vector<PlayerStyle> styles = {}) {
     std::vector<Tribe> lineup = {static_cast<Tribe>(seed % TRIBE_SIZE),
                                  static_cast<Tribe>((seed * 5 + 2) % TRIBE_SIZE)};
     Game game(generateMap({.size = 11,
                            .type = static_cast<MapTypes::MapType>(seed % 6),
                            .tribes = lineup,
                            .seed = seed}),
-              lineup, {.seed = seed});
+              lineup, {.seed = seed, .styles = styles});
     RandomBot bot(seed);
     for (int i = 0; i < commands && !game.gameOver(); i++) {
         game.apply(bot.choose(game));
@@ -555,6 +555,30 @@ TEST_CASE("a lighthouse in the opponent's starting square isn't found at the sta
         }
     }
     CHECK(fit == 10);
+}
+
+TEST_CASE("a sample keeps each player's style") {
+    int samples = 0;
+    for (std::uint64_t seed = 0; seed < 6; seed++) {
+        const std::vector<PlayerStyle> styles = {PlayerStyle{},
+                                                 PlayerStyle{UnitTypes::RIDER, 0.3}};
+        Game real = randomGame(seed, 100, styles);
+        if (real.gameOver()) {
+            continue;
+        }
+        const int player = 0;
+        Beliefs beliefs = priorBeliefs(makeView(real, player));
+        for (Detail detail : {Detail::TILES_AND_UNITS, Detail::EVERYTHING}) {
+            std::optional<Game> sample = determinize(real, player, beliefs, seed, detail, 50);
+            if (!sample) {
+                continue;
+            }
+            samples++;
+            CHECK(sample->settings.styles == styles);
+            CHECK(encode(*sample, player) == encode(real, player));
+        }
+    }
+    CHECK(samples > 3);
 }
 
 TEST_CASE("a sample never gives the opponent a tech it's banned from") {

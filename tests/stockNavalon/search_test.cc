@@ -417,6 +417,43 @@ TEST_CASE("a style's progress: the unit's tech path, then the share of the army"
     CHECK(styleProgress(game, 1, UnitTypes::WARRIOR) == doctest::Approx(1.0));
 }
 
+TEST_CASE("an upgraded boat's style: the techs, a Port, then the boat") {
+    Game game = makeGame(fieldMap());
+    using namespace TechTypes;
+    const UnitTypes::UnitType rammer = UnitTypes::RAMMER;
+    REQUIRE(upgradedBoat(rammer));
+    CHECK_FALSE(upgradedBoat(Rules::UPGRADABLE_BOAT));
+    CHECK_FALSE(upgradedBoat(UnitTypes::KNIGHT));
+    CHECK(styleProgress(game, 0, rammer) == doctest::Approx(0.0));
+    // its path and the Port's, a third
+    for (TechType t = unitInfo(rammer).tech; t != BASIC; t = techData[t].parent) {
+        game.players[0].techs.set(t);
+    }
+    for (TechType t = improvementInfo(ImprovementTypes::PORT).tech; t != BASIC;
+         t = techData[t].parent) {
+        game.players[0].techs.set(t);
+    }
+    CHECK(styleProgress(game, 0, rammer) == doctest::Approx(1.0 / 3));
+    // a Port in its territory, another third
+    int port = -1;
+    for (int t = 0; t < static_cast<int>(game.tiles.size()) && port < 0; t++) {
+        if (game.tileOwner(t) == 0 && game.tiles[t].unit < 0) {
+            port = t;
+        }
+    }
+    REQUIRE(port >= 0);
+    game.tiles[port].building = ImprovementTypes::PORT;
+    CHECK(styleProgress(game, 0, rammer) == doctest::Approx(2.0 / 3));
+    // the style's moves: the Port, the techs, the upgrade
+    CHECK(advancesStyle({CommandTypes::BUILD, port, -1, ImprovementTypes::PORT}, rammer));
+    CHECK(advancesStyle({CommandTypes::UPGRADE, port, -1, rammer}, rammer));
+    CHECK_FALSE(advancesStyle({CommandTypes::UPGRADE, port, -1, UnitTypes::SCOUT}, rammer));
+    CHECK_FALSE(advancesStyle({CommandTypes::BUILD, port, -1, ImprovementTypes::PORT},
+                              UnitTypes::KNIGHT));
+    CHECK(advancesStyle({CommandTypes::RESEARCH, -1, -1, improvementInfo(ImprovementTypes::PORT).tech},
+                        rammer));
+}
+
 TEST_CASE("a style tips the search toward its unit, and leaves the values pure") {
     Game game = makeGame(bigMap());
     // the capitals empty, so they can train

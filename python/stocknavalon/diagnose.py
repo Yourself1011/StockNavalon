@@ -161,7 +161,7 @@ def main():
 
     records = [r for r in pe.load_records(os.path.join(args.run, "holdout.txt"))
                if r.pool_opponent_seat < 0 and r.handicap_leader < 0 and not r.catch_up
-               and not r.banned]
+               and not r.styled]
     records = records[-args.games:]
     encoding = records_encoding(records)
     maps = collections.Counter(str(r.map_type).split(".")[-1].lower() for r in records)
