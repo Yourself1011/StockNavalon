@@ -446,13 +446,13 @@ class Watcher:
     def wants_time(self) -> bool:
         return self.next < len(self.steps)
 
-    @torch.no_grad()
     def _fit(self, game: pe.Game):
         """An encoding of the game's map size (the app's games can be any)."""
         if self.encoding is None or self.encoding.map_size != game.size:
             self.encoding = pe.Encoding(map_size=game.size)
             self.evaluate = crazy.evaluator(self.model, self.device, self.encoding)
 
+    @torch.no_grad()
     def _heads(self, game: pe.Game) -> tuple[float, float]:
         """The network's predicted final score lead (in points) and turns
         left, for the player to move, from their view."""

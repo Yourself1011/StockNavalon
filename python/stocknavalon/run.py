@@ -76,7 +76,7 @@ FRESH_POSITIONS = 512
 # measure), the current network's side of opponent-pool games, and handicap
 # games (not catch-up ones), so the value's bias on each shows whether those
 # results pull it one way
-FRESH_KINDS = ("self", "pool", "handicap")
+FRESH_KINDS = ("self", "pool", "handicap", "banned")
 
 
 def fresh_kind(game: pe.GameRecord) -> str | None:
@@ -85,7 +85,9 @@ def fresh_kind(game: pe.GameRecord) -> str | None:
         return "pool"
     if game.catch_up:
         return None
-    return "handicap" if game.handicap_leader >= 0 else "self"
+    if game.handicap_leader >= 0:
+        return "handicap"
+    return "banned" if game.banned else "self"
 # the self-play worker process's own CPU threads for torch: its network runs
 # on the GPU, so a few are plenty, and more would compete with the run's
 WORKER_TORCH_THREADS = 2
@@ -228,6 +230,12 @@ def pretty(e: dict[str, Any]) -> str:
                 )
                 + "  |  "
                 if e.get("pool")
+                else ""
+            )
+            + (
+                "armies: " + ", ".join(f"{u} {100 * v:.0f}%" for u, v in e["armies"].items())
+                + "  |  "
+                if e.get("armies")
                 else ""
             )
             + f"{_num(e.get('commands_per_turn'), 1)} commands/turn "
@@ -610,6 +618,22 @@ def parser() -> argparse.ArgumentParser:
         transpositions=["on"],
         evaluations=128,
     )
+    p.add_argument(
+        "--ban-share",
+        type=float,
+        default=0.1,
+        help="share of self-play games where one side, at random, may not "
+        "research techs drawn by how much the network's recent armies spent "
+        "on the units each unlocks (until --ban-cover of that spending is out "
+        "of reach; --ban-floor of the weight goes evenly to every unit tech), "
+        "so it learns to play without "
+        "what it relies on and the other side meets other armies; public, and "
+        "kept out of the held-out games and the self-play measures",
+    )
+    p.add_argument("--ban-cover", type=float, default=0.5,
+                   help="a ban game bans until this share of the armies' spending is out of reach")
+    p.add_argument("--ban-floor", type=float, default=0.05,
+                   help="share of the ban weight spread evenly over every unit tech")
     p.add_argument(
         "--handicap-share",
         type=float,
@@ -1554,6 +1578,8 @@ def status(
         "pool": player.pool_recent(),
         # the Crazy pool's games so far: played, running, and dropped by kind
         "crazy_pool": player.crazy_pool(),
+        # the latest ordinary games' armies: the top unit types by spending
+        "armies": player.armies(),
         "commands_per_turn": (
             None
             if player.commands_per_turn() is None
@@ -1630,6 +1656,7 @@ class SelfPlayThread(threading.Thread):
             g.winner >= 0
             for g in recent
             if g.handicap_leader < 0 and not g.catch_up and g.pool_opponent_seat < 0
+            and not g.banned
         ]
         decided = decided[-worker.RECENT_GAMES :]
         if args.self_play_process:
@@ -1809,6 +1836,12 @@ class SelfPlayThread(threading.Thread):
 
     def stalled_recent(self) -> float | None:
         return self._measure("stalled")
+
+    def armies(self) -> dict | None:
+        """What the latest ordinary games' armies spent their training on,
+        the top unit types' shares."""
+        with self._lock:
+            return None if self._measures is None else self._measures.get("armies")
 
     def crazy_pool(self) -> dict | None:
         """The Crazy pool games (worker.CrazyPool): played, running, dropped."""

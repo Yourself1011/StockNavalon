@@ -7,6 +7,10 @@ PlayerView makeView(const Game &game, int player, bool everything) {
     view.mapType = game.mapType;
     view.turn = game.turn;
     view.headStart.assign(game.players.size(), 0);
+    view.bannedTechs.assign(game.players.size(), TechSet{});
+    for (std::size_t i = 0; i < game.settings.bannedTechs.size() && i < game.players.size(); i++) {
+        view.bannedTechs[i] = game.settings.bannedTechs[i];
+    }
     for (std::size_t i = 0; i < game.players.size(); i++) {
         view.capitalIncome.push_back(game.capitalIncome(static_cast<int>(i)));
     }

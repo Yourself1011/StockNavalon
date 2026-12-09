@@ -556,3 +556,33 @@ TEST_CASE("a lighthouse in the opponent's starting square isn't found at the sta
     }
     CHECK(fit == 10);
 }
+
+TEST_CASE("a sample never gives the opponent a tech it's banned from") {
+    int samples = 0;
+    for (std::uint64_t seed = 0; seed < 12; seed++) {
+        Game real = randomGame(seed, 150);
+        if (real.gameOver()) {
+            continue;
+        }
+        int player = real.currentPlayer, q = 1 - player;
+        // banned from every tech it doesn't own, though the beliefs say it
+        // surely has them all
+        TechSet banned = ~real.players[q].techs;
+        real.settings.bannedTechs.assign(2, TechSet{});
+        real.settings.bannedTechs[q] = banned;
+        Beliefs beliefs = priorBeliefs(makeView(real, player));
+        for (OpponentBeliefs &b : beliefs.players) {
+            std::fill(b.tech.begin(), b.tech.end(), 1.0f);
+        }
+        for (Detail detail : {Detail::TILES_AND_UNITS, Detail::EVERYTHING}) {
+            std::optional<Game> sample = determinize(real, player, beliefs, seed, detail, 50);
+            if (!sample) {
+                continue;
+            }
+            samples++;
+            CHECK((sample->players[q].techs & banned).none());
+        }
+    }
+    CHECK(samples > 5);
+}
+

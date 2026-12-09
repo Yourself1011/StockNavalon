@@ -73,6 +73,8 @@ struct PlayerView {
     std::vector<int> headStart;
     // each player's capital income bonus (GameSettings::capitalIncome), public
     std::vector<int> capitalIncome;
+    // each player's banned techs (GameSettings::bannedTechs), public
+    std::vector<TechSet> bannedTechs;
     // the player's own
     int stars;
     int income;

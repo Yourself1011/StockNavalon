@@ -401,3 +401,46 @@ TEST_CASE("a converted unit's score goes to its new owner (game)") {
     CHECK(game.unitAt(game.index(5, 5))->facing == 5);
     CHECK(game.unitAt(game.index(6, 5))->facing == 1);
 }
+
+TEST_CASE("a banned tech can't be researched, nor what's beyond it, nor come from a ruin") {
+    Game game = makeGame(bigMap({"5 5 FR"}));
+    clearUnits(game);
+    int unit = addUnit(game, 0, UnitTypes::WARRIOR, 5, 5);
+    game.players[0].stars = 100;
+    using namespace TechTypes;
+    const TechType archery = unitInfo(UnitTypes::ARCHER).tech;
+    const TechType parent = techData[archery].parent;
+    REQUIRE(!game.players[0].hasTech(archery));
+    auto researchable = [&](TechType t) {
+        const std::vector<Command> legal = game.legalCommands();
+        return std::find(legal.begin(), legal.end(), Command{CommandTypes::RESEARCH, -1, -1, t}) !=
+               legal.end();
+    };
+    if (game.players[0].hasTech(parent)) {
+        CHECK(researchable(archery));
+    }
+    // banning the parent leaves the whole branch out of reach
+    game.settings.bannedTechs = {TechSet{}.set(parent), TechSet{}};
+    CHECK_FALSE(game.canResearch(0, parent));
+    CHECK_FALSE(researchable(parent));
+    game.players[0].techs.set(parent);
+    CHECK(game.canResearch(0, archery));
+    game.settings.bannedTechs[0].set(archery);
+    CHECK_FALSE(researchable(archery));
+    CHECK_FALSE(game.isLegal({CommandTypes::RESEARCH, -1, -1, archery}));
+    // the other player's research is untouched
+    CHECK(game.settings.bannedTechs[1].none());
+    // a ruin gives only what may be researched: everything banned but one
+    TechSet all;
+    all.set();
+    TechType open = FISHING;
+    REQUIRE(!game.players[0].hasTech(open));
+    game.settings.bannedTechs[0] = all.reset(open);
+    game.giveRuinReward(unit, Game::RUIN_TECH);
+    CHECK(game.players[0].hasTech(open));
+    // and with nothing left to research, no tech reward at all
+    game.settings.bannedTechs[0].set();
+    auto rewards = game.ruinRewards(unit);
+    CHECK(std::find(rewards.begin(), rewards.end(), Game::RUIN_TECH) == rewards.end());
+}
+

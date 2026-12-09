@@ -92,6 +92,8 @@ struct GameRecord {
     // more capital income from a turn on (GameSettings::incomeBonuses): a
     // catch-up handicap game's
     std::vector<IncomeBonus> incomeBonuses;
+    // each seat's banned techs (GameSettings::bannedTechs); empty for none
+    std::vector<TechSet> bannedTechs;
     // a catch-up game, whether or not the boost was ever given: its value
     // targets only count from the boost on (valueCounts)
     bool catchUp = false;

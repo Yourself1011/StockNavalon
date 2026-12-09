@@ -16,7 +16,7 @@ constexpr int ENCODING_VERSION = 17;
 - **Versioning:** `ENCODING_VERSION` goes up whenever the meaning of any plane, slot or target changes. Game records hold commands, so they always encode with the current version. New inputs go last, so older networks still load (`load_weights` in `model.py`: zero weights for new inputs, fresh weights for new or reshaped heads in `NEWER_HEADS`). What each version added:
   - 2: opponents' tribes hidden until met; starting scores. 3: climate planes, possible tribes, climates seen. 4: opening changes, capital position. 5: the `unexplored` belief head.
   - 6: map type. 7: stars and income side targets. 8: short-term value side targets. 9: shore planes. 10: reach planes, city-danger globals. 11: lethal plane, doomed-defender globals. 12: turns-left side target.
-  - 13: head start. 14: capital income bonus. 15: reach and danger follow the current movement rules (no layout change). 16: the AquaCrop plane and AquaCrop in the `unexplored` head. 17: the lighthouse finder plane.
+  - 13: head start. 14: capital income bonus. 15: reach and danger follow the current movement rules (no layout change). 16: the AquaCrop plane and AquaCrop in the `unexplored` head. 17: the lighthouse finder plane. 18: banned techs.
 
 ## 2. Conventions
 
@@ -123,7 +123,7 @@ A city is captured by a unit that starts its turn on it, so an empty city an ene
 
 ## 4. Global vector: `[G]`
 
-G = 70 + 17P + 45(P − 1), which is **149** for P = 2.
+G = 70 + 43P + 45(P − 1), which is **201** for P = 2 (26 techs a player banned or not).
 
 | Features | Count | Value |
 | --- | --- | --- |
@@ -153,6 +153,7 @@ G = 70 + 17P + 45(P − 1), which is **149** for P = 2.
 | cities in danger | 6 | the player's cities with an enemy unit on them ÷ 4; their empty cities an enemy could step onto next turn ÷ 4; each as 1 or 0 for the capital alone; then their cities held by a defender the visible enemies could kill (lethal 1) ÷ 4, and 1 or 0 for the capital |
 | head start | P | per relative player, the extra stars they started with in a handicap game (`GameSettings::headStart`, public), ÷ 50; 0 in ordinary games |
 | capital income | P | per relative player, their capital income above `Rules::CAPITAL_INCOME` (`GameSettings::capitalIncome`, public; the game's bot handicap), ÷ 30, as income is |
+| banned techs | 26P | per relative player, each tech they may not research (`GameSettings::bannedTechs`, public; a ban game's), 1 or 0; all 0 in ordinary games |
 
 ### 4.1 Score features: exact numbers, not raw history
 

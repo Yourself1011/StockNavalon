@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -32,6 +33,22 @@ GameRecord newRecord(const SelfPlayConfig &config, std::mt19937_64 &rng) {
                          static_cast<TribeTypes::Tribe>(tribe(rng))};
     record.gameSeed = rng();
     return record;
+}
+
+// the techs the player can ever own, through the game's bans: its own, then
+// whatever Game::canResearch allows from them, until nothing more is
+TechSet reachableTechs(Game game, int player) {
+    TechSet &owned = game.players[player].techs;
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (int t = 0; t < TechTypes::TECH_TYPE_SIZE; t++) {
+            if (game.canResearch(player, static_cast<TechTypes::TechType>(t))) {
+                owned.set(t);
+                grew = true;
+            }
+        }
+    }
+    return owned;
 }
 } // namespace
 
@@ -142,6 +159,69 @@ void SelfPlaySession::startGame(Slot &slot) {
         } else {
             slot.record.headStart.assign(players, 0);
             slot.record.headStart[leader] = amount;
+        }
+    }
+    // each side's bans, by the seat it plays
+    if (config.sideBannedTechs[0].any() || config.sideBannedTechs[1].any()) {
+        slot.record.bannedTechs.assign(2, TechSet{});
+        for (int side = 0; side < 2; side++) {
+            int seat = side == slot.record.seatZeroSide ? 0 : 1;
+            slot.record.bannedTechs[seat] = config.sideBannedTechs[side];
+        }
+    }
+    // a ban game: one seat banned from what its play relies on
+    if (config.banShare > 0 && !config.banReliance.empty() &&
+        std::bernoulli_distribution(config.banShare)(slot.rng)) {
+        const int seat = static_cast<int>(slot.rng() & 1);
+        slot.record.bannedTechs.resize(2, TechSet{});
+        Game probe = slot.record.start();
+        const TechSet start = probe.players[seat].techs;
+        // reliance per unit type a ban could take away (its tech not owned
+        // from the start), credited to the unit's tech
+        auto reliance = [&](int u) {
+            return u < static_cast<int>(config.banReliance.size()) &&
+                           !start.test(unitInfo(static_cast<UnitTypes::UnitType>(u)).tech)
+                       ? std::max(0.0, config.banReliance[u])
+                       : 0.0;
+        };
+        std::vector<double> weights(TechTypes::TECH_TYPE_SIZE, 0.0);
+        TechSet candidates;
+        double total = 0;
+        for (int u = 0; u < UnitTypes::UNIT_TYPE_SIZE; u++) {
+            TechTypes::TechType tech = unitInfo(static_cast<UnitTypes::UnitType>(u)).tech;
+            if (!start.test(tech)) {
+                candidates.set(tech);
+                weights[tech] += reliance(u);
+                total += reliance(u);
+            }
+        }
+        // the floor: banFloor of the weight spread evenly over the unit techs
+        for (int t = 0; t < TechTypes::TECH_TYPE_SIZE; t++) {
+            if (candidates.test(t)) {
+                weights[t] += config.banFloor * total / static_cast<double>(candidates.count());
+            }
+        }
+        // ban until the units out of reach make up banCover of the reliance
+        for (double covered = 0; total > 0 && covered < config.banCover;) {
+            if (std::accumulate(weights.begin(), weights.end(), 0.0) <= 0) {
+                break;
+            }
+            int tech = std::discrete_distribution<int>(weights.begin(), weights.end())(slot.rng);
+            slot.record.bannedTechs[seat].set(tech);
+            probe.settings.bannedTechs = slot.record.bannedTechs;
+            const TechSet reachable = reachableTechs(probe, seat);
+            covered = 0;
+            for (int u = 0; u < UnitTypes::UNIT_TYPE_SIZE; u++) {
+                if (!reachable.test(unitInfo(static_cast<UnitTypes::UnitType>(u)).tech)) {
+                    covered += reliance(u) / total;
+                }
+            }
+            // a tech already out of reach is no use banning
+            for (int t = 0; t < TechTypes::TECH_TYPE_SIZE; t++) {
+                if (!reachable.test(t)) {
+                    weights[t] = 0;
+                }
+            }
         }
     }
     // the rest of the game's randomness differs between the pair's games:
@@ -795,6 +875,18 @@ GameRecord playGame(const SelfPlayConfig &config, Evaluator &evaluator,
         session.submit(results);
     }
     return session.takeFinished().at(0);
+}
+
+std::vector<double> unitSpending(const GameRecord &record) {
+    std::vector<double> out(UnitTypes::UNIT_TYPE_SIZE, 0.0);
+    for (const RecordedMove &m : record.moves) {
+        if (m.command.type == CommandTypes::TRAIN && m.command.arg >= 0 &&
+            m.command.arg < UnitTypes::UNIT_TYPE_SIZE) {
+            out[m.command.arg] +=
+                unitInfo(static_cast<UnitTypes::UnitType>(m.command.arg)).cost;
+        }
+    }
+    return out;
 }
 
 std::vector<std::pair<Command, int>> policyTargets(const SearchResult &result) {

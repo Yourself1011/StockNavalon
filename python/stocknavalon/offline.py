@@ -66,7 +66,8 @@ def main():
     # keeps its own reanalysed values for the lambda-return)
     games = pe.load_records(os.path.join(args.dir, "records.txt"))
     held = [r for r in pe.load_records(os.path.join(args.dir, "holdout.txt"))
-            if r.pool_opponent_seat < 0 and r.handicap_leader < 0 and not r.catch_up]
+            if r.pool_opponent_seat < 0 and r.handicap_leader < 0 and not r.catch_up
+               and not r.banned]
     encoding = records_encoding(games + held)
     holdout = pe.ReplayBuffer(10_000_000)
     holdout.add(held[-args.heldout_games:])

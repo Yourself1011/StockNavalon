@@ -550,7 +550,7 @@ std::optional<Game> sample(const Game &real, int player,
     // parents before children: a tech is only sampled once it's researchable
     for (int t = 1; t < TECH_TYPE_SIZE; t++) {
         auto tech = static_cast<TechType>(t);
-        if (!techs.test(t) && researchableWith(techs, tech) &&
+        if (!techs.test(t) && researchableWith(techs, tech) && !g.banned(q, tech) &&
             std::bernoulli_distribution(std::clamp(b.tech[t], 0.0f, 1.0f))(rng)) {
             techs.set(t);
         }
@@ -963,7 +963,7 @@ std::optional<Game> sample(const Game &real, int player,
             std::vector<float> weights(TECH_TYPE_SIZE, 0);
             for (int t = 1; t < TECH_TYPE_SIZE; t++) {
                 auto tech = static_cast<TechType>(t);
-                if (researchableWith(them.techs, tech) &&
+                if (researchableWith(them.techs, tech) && !g.banned(q, tech) &&
                     Rules::techScore(techData[t].tier) <= missing) {
                     weights[t] = std::max(b.tech[t], 0.01f);
                 }

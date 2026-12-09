@@ -15,7 +15,7 @@ Game GameRecord::start() const {
                 {.seed = gameSeed, .peaceTreaties = peaceTreaties,
                  .rulesVersion = rulesVersion,
                  .headStart = headStart, .capitalIncome = capitalIncome,
-                 .incomeBonuses = incomeBonuses});
+                 .incomeBonuses = incomeBonuses, .bannedTechs = bannedTechs});
 }
 
 void completeRecord(GameRecord &r) {
@@ -300,6 +300,13 @@ void writeRecords(std::ostream &out, const std::vector<GameRecord> &records) {
         if (forced) {
             out << " forced";
         }
+        // each seat's banned techs, as a number whose bit t is tech t
+        if (!r.bannedTechs.empty()) {
+            out << " bans " << r.bannedTechs.size();
+            for (const TechSet &banned : r.bannedTechs) {
+                out << ' ' << banned.to_ullong();
+            }
+        }
         if (r.fixedMap) {
             out << " map ";
             writeMap(out, *r.fixedMap);
@@ -463,6 +470,15 @@ std::vector<GameRecord> readRecords(std::istream &in, const std::string &path) {
                     while (header >> next) {
                         if (next == "forced") {
                             forcedMoves = true;
+                        } else if (next == "bans") {
+                            std::size_t seats;
+                            header >> seats;
+                            r.bannedTechs.resize(seats);
+                            for (TechSet &banned : r.bannedTechs) {
+                                unsigned long long bits;
+                                header >> bits;
+                                banned = TechSet(bits);
+                            }
                         } else if (next == "map") {
                             r.fixedMap = parseMap(header);
                         } else {

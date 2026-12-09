@@ -14,6 +14,7 @@ training.
     python -m stocknavalon.searches runs/ninth --plan bridge none --map-types continents
     python -m stocknavalon.searches runs/ninth --style knight:0.3 none --evaluations 128
     python -m stocknavalon.searches runs/ninth --style knight:2 none --gift-turn 8 -1
+    python -m stocknavalon.searches runs/ninth --ban-a archery --evaluations 128
 
 Turn search (notes/design.md section 9): "off" is command search, a number
 is turn search with that many commandVisits (0: PUCT at every node, large:
@@ -31,7 +32,9 @@ has side A choose its moves as if positions were worth 0.3 x its progress
 toward fielding knights more, and the report says how many of the unit each
 side trained. --gift-turn gives a styled side its unit's tech path on that
 turn (the stars for it as a one-turn income bonus, then each research played
-as soon as it's affordable; -1 for none).
+as soon as it's affordable; -1 for none). --ban-a / --ban-b: techs a side
+may not research (nor anything beyond them), and the report gives each
+side's unit mix, to see what it plays instead and what the ban costs.
 
 Side A is the first value given, side B the second. Each match also reports
 how deep each side's searches went: mean depth in commands below the root,
@@ -151,6 +154,19 @@ def trained(records: list[pe.GameRecord], unit) -> list[tuple[float, float, floa
             for k in (0, 1)]
 
 
+def unit_mix(records: list[pe.GameRecord]) -> list:
+    """Per side, the units it trained by type (a Counter of names)."""
+    import collections
+    mix = [collections.Counter(), collections.Counter()]
+    for r in records:
+        game = r.start()
+        for i, c in enumerate(r.commands):
+            if c.type == pe.CommandType.TRAIN:
+                mix[side_of_seat(r, game.current_player)][pe.UnitType(int(c.arg)).name] += 1
+            r.apply_move(game, i)
+    return mix
+
+
 def conversions(records: list[pe.GameRecord], ahead: float = 0.5) -> list[dict]:
     """Per side: the games where its own search value first reached `ahead`
     before the other's did, and how they ended: won, lost or undecided, and
@@ -201,6 +217,11 @@ def main():
                         help="each side's forced plan: none, bridge, naval or convert")
     parser.add_argument("--style", nargs="+", metavar="none|UNIT:STRENGTH",
                         help="a side's style, e.g. knight:0.3 none (SearchConfig::styleUnit)")
+    techs = [t.name.lower() for t in pe.TechType]
+    parser.add_argument("--ban-a", nargs="+", default=[], choices=techs, metavar="TECH",
+                        help="techs side A may not research")
+    parser.add_argument("--ban-b", nargs="+", default=[], choices=techs, metavar="TECH",
+                        help="techs side B may not research")
     parser.add_argument("--gift-turn", type=int, nargs=2, metavar=("A", "B"), default=[-1, -1],
                         help="a styled side's unit's tech path given on this turn (-1: none)")
     parser.add_argument("--plan-turns", type=int, default=20,
@@ -285,6 +306,11 @@ def main():
             if args.exploration:
                 changes[k]["exploration"] = args.exploration[k]
                 parts[k].append(f"exploration {args.exploration[k]}")
+        for k, banned in enumerate((args.ban_a, args.ban_b)):
+            if banned:
+                parts[k].append("without " + ", ".join(banned))
+            elif args.ban_a or args.ban_b:
+                parts[k].append("no bans")
         for k, value in enumerate(per_side(args.style, 2, "--style")):
             unit, strength = style_value(value)
             if unit is not None:
@@ -329,6 +355,8 @@ def main():
                        max_minutes=1e9, seed=simulations if args.seed is None else args.seed,
                        plans=tuple(args.plan), plan_turns=args.plan_turns,
                        gift_turns=tuple(args.gift_turn),
+                       banned_techs=([pe.TechType[t.upper()] for t in args.ban_a],
+                                     [pe.TechType[t.upper()] for t in args.ban_b]),
                        plan_when_ahead=args.plan_when_ahead,
                        map_types=[pe.MapType.__members__[m] for m in args.map_types or []],
                        keep=records, progress=show_progress, progress_seconds=10)
@@ -350,6 +378,14 @@ def main():
         untaken = villages_left(records)
         attacks = aggression(records)
         converted = conversions(records)
+        if args.ban_a or args.ban_b:
+            mix = unit_mix(records)
+            for k, name in enumerate(names):
+                total = sum(mix[k].values()) or 1
+                top = ", ".join(f"{u.lower()} {100 * n / total:.0f}%"
+                                for u, n in mix[k].most_common(5))
+                print(f"  {name}: units trained {top} ({total / max(1, len(records)):.1f} a game)",
+                      flush=True)
         styles = {style_value(v)[0] for v in args.style or []} - {None}
         for unit in sorted(styles, key=int):
             made = trained(records, unit)

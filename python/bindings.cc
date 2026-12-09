@@ -815,6 +815,39 @@ void bindConfigs(nb::module_ &m) {
             },
             "per side, a whole search instead of `search` (None: `search`)")
         .def_rw("map_size", &SelfPlayConfig::mapSize)
+        .def_prop_rw(
+            "side_banned_techs",
+            [](const SelfPlayConfig &c) {
+                std::vector<std::vector<TechTypes::TechType>> out(2);
+                for (int side = 0; side < 2; side++) {
+                    for (int t = 0; t < TechTypes::TECH_TYPE_SIZE; t++) {
+                        if (c.sideBannedTechs[side].test(t)) {
+                            out[side].push_back(static_cast<TechTypes::TechType>(t));
+                        }
+                    }
+                }
+                return out;
+            },
+            [](SelfPlayConfig &c, const std::vector<std::vector<TechTypes::TechType>> &v) {
+                if (v.size() != 2) {
+                    throw std::invalid_argument("side_banned_techs: one list per side");
+                }
+                for (int side = 0; side < 2; side++) {
+                    c.sideBannedTechs[side].reset();
+                    for (TechTypes::TechType t : v[side]) {
+                        c.sideBannedTechs[side].set(t);
+                    }
+                }
+            },
+            "per side, the techs it may not research (nor anything beyond them)")
+        .def_rw("ban_share", &SelfPlayConfig::banShare,
+                "the share of games with one side banned from what its play relies on")
+        .def_rw("ban_cover", &SelfPlayConfig::banCover,
+                "a ban game bans until this share of the reliance is out of reach")
+        .def_rw("ban_floor", &SelfPlayConfig::banFloor,
+                "the share of ban weight spread evenly over every unit tech")
+        .def_rw("ban_reliance", &SelfPlayConfig::banReliance,
+                "per unit type, what recent armies spent training it: what bans draw from")
         .def_rw("side_gift_turns", &SelfPlayConfig::sideGiftTurns,
                 "per side, the turn a styled side is given its unit's tech path (-1: none)")
         .def_rw("map_sizes", &SelfPlayConfig::mapSizes,
@@ -937,6 +970,13 @@ void bindSearch(nb::module_ &m) {
                 }
                 return out;
             }, "A catch-up game's boosts: (player, from turn, extra income).")
+        .def_prop_ro(
+            "banned",
+            [](const GameRecord &r) {
+                return std::any_of(r.bannedTechs.begin(), r.bannedTechs.end(),
+                                   [](const TechSet &b) { return b.any(); });
+            },
+            "whether any player had techs banned (a ban game)")
         .def_rw("pool_opponent_seat", &GameRecord::poolOpponentSeat,
                 "In an opponent-pool game, the seat the earlier network "
                 "played; -1 otherwise.")
@@ -1297,6 +1337,8 @@ void bindSearch(nb::module_ &m) {
              "starts no more. Call after submitting, before the next pending.")
         .def("set_fog_share", &SelfPlaySession::setFogShare, "share"_a,
              "The share of games started from now on that have fog.")
+        .def("set_ban_reliance", &SelfPlaySession::setBanReliance, "reliance"_a,
+             "What ban games started from now on draw from (SelfPlayConfig.ban_reliance).")
         .def("finish_after", &SelfPlaySession::finishAfter, "moves"_a,
              "Gives every game still being played this many more commands, "
              "then ends it scored by the lead; starts no more games.")
@@ -1770,6 +1812,9 @@ void bindEncoding(nb::module_ &m) {
         "A record of a game about to be played from `game`'s start on `map` (a "
         "mirrored game, whose map our generator can't make): moves added with "
         "add_move as they're played, then complete_record.");
+    m.def("unit_spending", &unitSpending, "record"_a,
+          "What the game's armies spent training each unit type (stars, per UnitType): "
+          "what ban games draw from (SelfPlayConfig.ban_reliance).");
     m.def("complete_record", &completeRecord, "record"_a,
           "Fills in a record's outcome and targets by replaying it (completeRecord), as "
           "self-play does when a game ends.");

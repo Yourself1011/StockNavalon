@@ -103,6 +103,8 @@ Details in `docs/` and [`runs.md`](runs.md).
 
 ## Exploration beyond self-play (notes/runs.md, 2026-12-05)
 
+- [x] **Tech bans in self-play** (built 2026-12-07; next: watch the "armies" mix and the "banned" fresh losses after the restart): a share of games with a side's tech banned, drawn by how much its army relies on each unit's tech (archers 60% of units trained, riders 0.3%), banning until 50% of the spending is out of reach (0.7 would ban all of an even three-way mix) with a 5% even floor, so the bans follow its habits as they change; each player's bans an input (encoding version bump), determinization respecting the opponent's; the unit mix on the status line
+
 - [x] **Exploiter, plain:** from main, trained only against frozen main (`--pool-share 1`, one pool network): no exploit in ~4,000 steps; it lost strength instead (42–47% against main). Needs a source of new directions to be worth more compute
 - [ ] **If revisited:** seeded exploiters (styles, gifts) or NeuPL-style conditioning (one network, members trained against different opponent mixes); a design in `design.md` first
 

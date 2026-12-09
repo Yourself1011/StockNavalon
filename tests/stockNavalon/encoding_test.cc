@@ -107,7 +107,8 @@ Game scrambleHidden(const Game &game, int viewer) {
 TEST_CASE("encoding sizes follow the spec") {
     EncodingConfig config;
     CHECK(planeCount(config) == 107);
-    CHECK(globalCount(config) == 149);
+    // the bans: a tech each per relative player, last
+    CHECK(globalCount(config) == 149 + 2 * TechTypes::TECH_TYPE_SIZE);
     CHECK(actionCount(config) == 26410);
     CHECK(EncodingSlots::PER_TILE == 218);
 }
@@ -125,9 +126,10 @@ TEST_CASE("the map type is a one-hot near the global vector's end") {
         for (int player : {0, 1}) {
             Encoded e = encode(game, player, config);
             for (int t = 0; t < types; t++) {
-                // before the six city-danger values, the two head starts and
-                // the two capital incomes
-                CHECK(e.globals[G - 10 - types + t] == (t == type ? 1.0f : 0.0f));
+                // before the six city-danger values, the two head starts,
+                // the two capital incomes and the two players' bans
+                CHECK(e.globals[G - 10 - 2 * TechTypes::TECH_TYPE_SIZE - types + t] ==
+                      (t == type ? 1.0f : 0.0f));
             }
         }
     }
@@ -780,7 +782,7 @@ TEST_CASE("reach: where units can step, and the player's cities in danger") {
     int own = addUnit(game, 0, UnitTypes::WARRIOR, 1, 2);
     EncodingConfig config;
     const int n = config.mapSize, reach = planeCount(config) - 5,
-              G = globalCount(config) - 6;
+              G = globalCount(config) - 6 - 2 * TechTypes::TECH_TYPE_SIZE;
     auto plane = [&](const Encoded &e, int p, int x, int y) {
         return e.planes[(p * n + y) * n + x];
     };
@@ -841,7 +843,8 @@ TEST_CASE("lethal: how close the player's units are to dying, and cities held by
     addUnit(game, 1, UnitTypes::SWORDSMAN, 2, 1);
     addUnit(game, 1, UnitTypes::SWORDSMAN, 2, 2);
     EncodingConfig config;
-    const int n = config.mapSize, lethal = planeCount(config) - 3, G = globalCount(config) - 4;
+    const int n = config.mapSize, lethal = planeCount(config) - 3,
+              G = globalCount(config) - 4 - 2 * TechTypes::TECH_TYPE_SIZE;
     auto at = [&](const Encoded &e, int x, int y) { return e.planes[(lethal * n + y) * n + x]; };
     // a full-HP warrior survives one swordsman but not two
     Encoded e = encode(game, 0, config);
@@ -878,3 +881,29 @@ TEST_CASE("the lighthouse plane: found by someone else too, in a mirror match as
         CHECK(at(encode(game, 0, config)) == 1);
     }
 }
+
+TEST_CASE("each player's banned techs, last, from the player to move's side") {
+    Game game = makeGame(fieldMap());
+    using namespace TechTypes;
+    game.settings.bannedTechs = {TechSet{}.set(ARCHERY), TechSet{}.set(RIDING).set(SAILING)};
+    EncodingConfig config;
+    const int G = globalCount(config);
+    for (int player : {0, 1}) {
+        Encoded e = encode(game, player, config);
+        // relative players: the player to move first, then the other
+        for (int k = 0; k < 2; k++) {
+            const TechSet &banned = game.settings.bannedTechs[(player + k) % 2];
+            for (int t = 0; t < TECH_TYPE_SIZE; t++) {
+                CHECK(e.globals[G - (2 - k) * TECH_TYPE_SIZE + t] ==
+                      (banned.test(t) ? 1.0f : 0.0f));
+            }
+        }
+    }
+    // without bans, nothing there
+    game.settings.bannedTechs.clear();
+    Encoded e = encode(game, 0, config);
+    for (int i = G - 2 * TECH_TYPE_SIZE; i < G; i++) {
+        CHECK(e.globals[i] == 0);
+    }
+}
+

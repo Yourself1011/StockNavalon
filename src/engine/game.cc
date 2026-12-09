@@ -138,7 +138,7 @@ int Game::techCost(int player, TechTypes::TechType tech) const {
 }
 
 bool Game::canResearch(int player, TechTypes::TechType tech) const {
-    return researchableWith(players[player].techs, tech);
+    return !banned(player, tech) && researchableWith(players[player].techs, tech);
 }
 
 int Game::marketIncome(int tile) const {

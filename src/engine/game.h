@@ -358,6 +358,10 @@ struct GameSettings {
     // more capital income from a given turn on, on top of capitalIncome: a
     // handicap for training given to a side that fell behind. Public.
     std::vector<IncomeBonus> incomeBonuses;
+    // techs each player may not research (nor get from a ruin), and so
+    // nothing beyond them: a training variant that makes a side play without
+    // what it relies on. Empty for none.
+    std::vector<TechSet> bannedTechs;
 };
 
 // The whole game state. Everything refers to everything else by index, so a
@@ -483,6 +487,11 @@ class Game {
     int techCost(int player, TechTypes::TechType tech) const;
     // owns the parent or a child; ignores the price
     bool canResearch(int player, TechTypes::TechType tech) const;
+    // whether the player may not research the tech (GameSettings::bannedTechs)
+    bool banned(int player, TechTypes::TechType tech) const {
+        return player >= 0 && player < static_cast<int>(settings.bannedTechs.size()) &&
+               settings.bannedTechs[player].test(tech);
+    }
     int income(int player) const;
     int cityIncome(int city) const;
     // the player's capital income bonus (GameSettings::capitalIncome)

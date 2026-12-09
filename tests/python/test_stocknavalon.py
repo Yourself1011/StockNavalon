@@ -446,12 +446,13 @@ def test_gate_stops_once_its_verdict_cannot_change():
 def test_fresh_games_are_measured_by_kind_and_shown_on_the_status_line():
     from types import SimpleNamespace
     from stocknavalon.run import fresh_kind, pretty
-    game = lambda pool=-1, leader=-1, catch_up=False: SimpleNamespace(
-        pool_opponent_seat=pool, handicap_leader=leader, catch_up=catch_up)
+    game = lambda pool=-1, leader=-1, catch_up=False, banned=False: SimpleNamespace(
+        pool_opponent_seat=pool, handicap_leader=leader, catch_up=catch_up, banned=banned)
     assert fresh_kind(game()) == "self"
     assert fresh_kind(game(pool=1)) == "pool"
     assert fresh_kind(game(leader=0)) == "handicap"
     assert fresh_kind(game(leader=0, catch_up=True)) is None
+    assert fresh_kind(game(banned=True)) == "banned"
     line = pretty({"time": "00:00:00", "event": "status", "steps": 1, "steps_per_minute": 1,
                    "ms_per_step": 1, "training_waited": 0, "games_per_minute": 1,
                    "positions_per_second": 1,
@@ -1044,7 +1045,7 @@ def test_self_play_runs_in_a_worker_and_its_games_reach_the_buffer(tmp_path, pro
         "--dir", str(tmp_path), "--device", "cpu", "--channels", "16", "--blocks", "1",
         "--inference-dtype", "float32", "--parallel", "2", "--simulations", "4",
         "--quick-simulations", "2", "--max-turns", "3", "--pool-share", "0",
-        "--handicap-share", "0", "--holdout-every", "2", "--session-threads", "1",
+        "--handicap-share", "0", "--ban-share", "0", "--holdout-every", "2", "--session-threads", "1",
         "--turn-search", "off", "--self-play", "best",
         "--self-play-process" if process else "--no-self-play-process"])
     enc = pe.Encoding()

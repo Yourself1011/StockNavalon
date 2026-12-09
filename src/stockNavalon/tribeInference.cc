@@ -108,6 +108,8 @@ struct OpState {
     int stars = 0, territory = 0, explored = 0;
     // their capital income bonus, public (GameSettings::capitalIncome)
     int capitalIncome = Rules::CAPITAL_INCOME;
+    // the techs they may not research, public (GameSettings::bannedTechs)
+    TechSet banned;
     // how far from their capital (Chebyshev) any of their units could be
     int reach = 0;
     // whether they've had the stars for meeting the player
@@ -201,7 +203,7 @@ struct Context {
 bool owns(const OpState &s, TechType t) { return s.techs.test(t); }
 
 bool researchable(const OpState &s, TechType t) {
-    return researchableWith(s.techs, t);
+    return !s.banned.test(t) && researchableWith(s.techs, t);
 }
 
 int techCost(const OpState &s, TechType t) {
@@ -1255,7 +1257,7 @@ using FrontierCache =
 
 std::shared_ptr<const Frontier> startFrontier(TribeTypes::Tribe tribe,
                                               int startingScore, int headStart,
-                                              int capitalIncome) {
+                                              int capitalIncome, const TechSet &banned) {
     auto frontier = std::make_shared<Frontier>();
     const TribeData &data = tribeData[tribe];
     // the tribe's starting state, from the engine's tables
@@ -1274,6 +1276,7 @@ std::shared_ptr<const Frontier> startFrontier(TribeTypes::Tribe tribe,
     // with any head start, public (GameSettings::headStart)
     start.stars = data.startStars + headStart;
     start.capitalIncome = capitalIncome;
+    start.banned = banned;
     frontier->states = {start};
     return frontier;
 }
@@ -1401,14 +1404,18 @@ bool scoreChangesFit(const PlayerView &view, int opponent,
     const int capitalIncome = opponent < static_cast<int>(view.capitalIncome.size())
                                   ? view.capitalIncome[opponent]
                                   : Rules::CAPITAL_INCOME;
+    const TechSet banned = opponent < static_cast<int>(view.bannedTechs.size())
+                               ? view.bannedTechs[opponent]
+                               : TechSet{};
     FrontierKey key{view.size,       tribe,          meetingStars,
                     config.maxStates, config.maxWork, startingScore,
-                    foreignRoads,    headStart,      capitalIncome};
+                    foreignRoads,    headStart,      capitalIncome,
+                    static_cast<int>(banned.to_ulong())};
     std::shared_ptr<const Frontier> frontier;
     if (auto found = cache.find(key); found != cache.end()) {
         frontier = found->second;
     } else {
-        frontier = startFrontier(tribe, startingScore, headStart, capitalIncome);
+        frontier = startFrontier(tribe, startingScore, headStart, capitalIncome, banned);
         cache.emplace(key, frontier);
     }
     Context board{.size = view.size,

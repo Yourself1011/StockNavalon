@@ -127,6 +127,23 @@ struct SelfPlayConfig {
     // policy targets). For testing whether the network copes with a unit it
     // never meets.
     std::array<int, 2> sideGiftTurns{-1, -1};
+    // per side, techs it may not research (GameSettings::bannedTechs), kept
+    // in the record by seat
+    std::array<TechSet, 2> sideBannedTechs{};
+    // Ban games (a training variant): this share of games has one side, at
+    // random, banned from techs drawn in proportion to how much the network
+    // relies on what each unlocks: banReliance, per unit type, what its
+    // recent armies spent training that unit (any scale), credited to the
+    // unit's own tech (none for a unit whose tech the side starts with,
+    // which a ban can't take away), plus banFloor of that weight spread
+    // evenly over the unit techs. Techs are banned until the units out of
+    // reach make up banCover of the reliance: at 0.5 an even three-way mix
+    // loses two of its three, and two favourites both go as often as the
+    // less-used one is drawn first.
+    double banShare = 0;
+    double banCover = 0.5;
+    double banFloor = 0.05;
+    std::vector<double> banReliance;
     int planTurns = 20;
     double planWhenAhead = std::nan("");
     // the map types games are drawn from, evenly; empty for every type
@@ -145,6 +162,11 @@ GameRecord playGame(const SelfPlayConfig &config, Evaluator &evaluator,
 // `count` games over `threads` threads, each with its own score evaluator
 // (the bootstrap); without final values, since the score evaluator's values
 // are score leads
+// What a game's armies spent training each unit type, both players, in stars
+// (the units' costs), per UnitTypes::UnitType: the reliance ban games draw
+// from (SelfPlayConfig::banReliance)
+std::vector<double> unitSpending(const GameRecord &record);
+
 // A decision's policy target, as a record keeps it (RecordedMove::visits):
 // each root move's weight, the improved policy in units of
 // 1 / POLICY_WEIGHT_SCALE with Gumbel search, else its visits
@@ -284,6 +306,8 @@ class SelfPlaySession {
     // the share of games started from now on that have fog (a schedule
     // raising it during training)
     void setFogShare(double share) { config.fogShare = share; }
+    // what ban games draw from from now on (SelfPlayConfig::banReliance)
+    void setBanReliance(std::vector<double> reliance) { config.banReliance = std::move(reliance); }
     int threads() const { return config.threads; }
     // per side, how deep its searches have gone so far (BatchedSearch::DepthStats)
     const std::array<BatchedSearch::DepthStats, 2> &depthStats() const { return depth; }
