@@ -72,6 +72,31 @@ def searched_decisions(records: list[pe.GameRecord]) -> list[int]:
     return counts
 
 
+def city_levels(records: list[pe.GameRecord]) -> list[tuple[float, float]]:
+    """Per side, over its cities at the end of each of its turns: the share
+    one population short of their next level (population = level, the next
+    needing level + 1), and their mean level."""
+    short, levels, cities = [0, 0], [0, 0], [0, 0]
+    for r in records:
+        game = r.start()
+        cmds = r.commands
+        i = 0
+        while i < len(cmds):
+            p = game.current_player
+            while i < len(cmds) and game.current_player == p:
+                if cmds[i].type == pe.CommandType.ENDTURN:
+                    side = side_of_seat(r, p)
+                    for c in game.cities:
+                        if c.owner == p:
+                            cities[side] += 1
+                            short[side] += c.population == c.level
+                            levels[side] += c.level
+                game.apply(cmds[i])
+                i += 1
+    return [(short[k] / cities[k], levels[k] / cities[k]) if cities[k]
+            else (float("nan"), float("nan")) for k in (0, 1)]
+
+
 def villages_left(records: list[pe.GameRecord]) -> list[float]:
     """Per side, the share of its turns that started with a unclaimed village
     or ruin a unit could step onto, where no unit stepped onto, captured or
@@ -242,7 +267,9 @@ def main():
                         help="simulations for each side, both with Gumbel search: "
                              "whether more search pays")
     parser.add_argument("--gumbel-candidates", type=int, default=16)
-    parser.add_argument("--score-utility", type=float, default=0.05)
+    parser.add_argument("--score-utility", type=float, nargs="+", default=[0.05],
+                        help="the tie-break toward a bigger score lead; one for both "
+                             "sides or one each")
     parser.add_argument("--win-sooner", type=float, nargs="+", default=[0.05],
                         help="the tie-break toward a quicker win (or a slower loss); "
                              "one for both sides or one each")
@@ -312,14 +339,19 @@ def main():
             elif args.ban_a or args.ban_b:
                 parts[k].append("no bans")
         for k, value in enumerate(per_side(args.style, 2, "--style")):
-            unit, strength = style_value(value)
-            if unit is not None:
-                changes[k].update(style_unit=unit, style_strength=strength)
-                parts[k].append(f"{unit.name.lower()} style {strength:g}"
+            unit, strength, kind = style_value(value)
+            if kind is not None:
+                changes[k].update(style_unit=unit, style_strength=strength, style_kind=kind)
+                parts[k].append(f"{(unit or kind).name.lower()} style {strength:g}"
                                 + (f", its techs given on turn {args.gift_turn[k]}"
                                    if args.gift_turn[k] >= 0 else ""))
             elif any(v not in (None, "none") for v in args.style or []):
                 parts[k].append("no style")
+        ties = per_side(args.score_utility, 2, "--score-utility")
+        if ties[0] != ties[1]:
+            for k in (0, 1):
+                changes[k]["score_utility"] = ties[k]
+                parts[k].append(f"score tie-break {ties[k]}")
         sooner = per_side(args.win_sooner, 2, "--win-sooner")
         if sooner[0] != sooner[1]:
             for k in (0, 1):
@@ -342,7 +374,7 @@ def main():
     for simulations in args.simulations:
         shared = pe.search_config(simulations=simulations, samples=args.samples, gumbel=True,
                                   gumbel_candidates=args.gumbel_candidates,
-                                  score_utility=args.score_utility,
+                                  score_utility=args.score_utility[0],
                                   win_sooner=args.win_sooner[0],
                                   count_evaluations=bool(args.evaluations))
         records: list[pe.GameRecord] = []
@@ -376,6 +408,7 @@ def main():
               f"{result['games']} games, {result['seconds'] / 60:.1f} min", flush=True)
         decisions = searched_decisions(records)
         untaken = villages_left(records)
+        city = city_levels(records)
         attacks = aggression(records)
         converted = conversions(records)
         if args.ban_a or args.ban_b:
@@ -403,7 +436,9 @@ def main():
                   f"{d['evaluations'] / max(1, decisions[side]):.0f} evaluations a decision; "
                   f"a village or ruin in reach left in {100 * untaken[side]:.0f}% of turns; "
                   f"{attacks[side][0]:.1f} bridges and {attacks[side][1]:.1f} ports a game, "
-                  f"first attack turn {attacks[side][2]:.1f}",
+                  f"first attack turn {attacks[side][2]:.1f}; at its turns' ends "
+                  f"{100 * city[side][0]:.0f}% of its cities one population short of the "
+                  f"next level, their mean level {city[side][1]:.2f}",
                   flush=True)
             c = converted[side]
             if c["games"]:

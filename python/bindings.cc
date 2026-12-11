@@ -208,6 +208,9 @@ void bindEnums(nb::module_ &m) {
         V(ImprovementTypes, BURNFOREST) V(ImprovementTypes, GROWFOREST)
         V(ImprovementTypes, ROAD) V(ImprovementTypes, BRIDGE);
 
+    nb::enum_<StyleKinds::StyleKind>(m, "StyleKind", nb::is_arithmetic())
+        V(StyleKinds, UNIT) V(StyleKinds, EXPANSION) V(StyleKinds, ECONOMY);
+
     nb::enum_<UnitTypes::UnitType>(m, "UnitType", nb::is_arithmetic())
         V(UnitTypes, WARRIOR) V(UnitTypes, RIDER) V(UnitTypes, ARCHER)
         V(UnitTypes, DEFENDER) V(UnitTypes, SWORDSMAN) V(UnitTypes, MINDBENDER)
@@ -779,6 +782,8 @@ void bindConfigs(nb::module_ &m) {
             "the unit the searching player's style heads for, or None")
         .def_rw("style_strength", &SearchConfig::styleStrength,
                 "how much the style's progress (style_progress) is worth in choosing moves")
+        .def_rw("style_kind", &SearchConfig::styleKind,
+                "what the style heads for: a unit (style_unit) or a strategy")
         .def_rw("turn_search", &SearchConfig::turnSearch)
         .def_rw("command_visits", &SearchConfig::commandVisits)
         .def_rw("turn_temperature", &SearchConfig::turnTemperature)
@@ -845,6 +850,8 @@ void bindConfigs(nb::module_ &m) {
         .def_rw("style_share", &SelfPlayConfig::styleShare,
                 "the share of games with one side, at random, styled toward a unit")
         .def_rw("style_strength", &SelfPlayConfig::styleStrength, "a style game's strength")
+        .def_rw("style_strategy_weight", &SelfPlayConfig::styleStrategyWeight,
+                "each strategy style's weight in a style game's draw")
         .def_rw("army_spending", &SelfPlayConfig::armySpending,
                 "per unit type, what recent armies spent training it: style games' units "
                 "are drawn by 1 - its share")
@@ -980,28 +987,31 @@ void bindSearch(nb::module_ &m) {
         .def_prop_ro(
             "styles",
             [](const GameRecord &r) {
-                std::vector<std::optional<std::pair<UnitTypes::UnitType, double>>> out;
+                using Style = std::tuple<StyleKinds::StyleKind,
+                                         std::optional<UnitTypes::UnitType>, double>;
+                std::vector<std::optional<Style>> out;
                 for (const PlayerStyle &s : r.styles) {
-                    out.push_back(s.unit == UnitTypes::UNIT_TYPE_SIZE
-                                      ? std::nullopt
-                                      : std::optional(std::pair(s.unit, s.strength)));
+                    std::optional<UnitTypes::UnitType> unit;
+                    if (s.unit != UnitTypes::UNIT_TYPE_SIZE) {
+                        unit = s.unit;
+                    }
+                    out.push_back(s.any() ? std::optional(Style(s.kind, unit, s.strength))
+                                          : std::nullopt);
                 }
                 return out;
             },
-            "Per seat, its style: (unit, strength), or None.")
+            "Per seat, its style: (kind, unit or None, strength), or None.")
         .def_prop_ro(
             "styled",
             [](const GameRecord &r) {
-                return std::any_of(r.styles.begin(), r.styles.end(), [](const PlayerStyle &s) {
-                    return s.unit != UnitTypes::UNIT_TYPE_SIZE;
-                });
+                return std::any_of(r.styles.begin(), r.styles.end(),
+                                   [](const PlayerStyle &s) { return s.any(); });
             },
             "whether any seat had a style (a style game, or a styled match side)")
         .def_prop_ro(
             "mirror",
             [](const GameRecord &r) {
-                return r.styles.size() == 2 && r.styles[0].unit != UnitTypes::UNIT_TYPE_SIZE &&
-                       r.styles[0] == r.styles[1];
+                return r.styles.size() == 2 && r.styles[0].any() && r.styles[0] == r.styles[1];
             },
             "whether both seats had the same style (a style mirror)")
         .def_rw("pool_opponent_seat", &GameRecord::poolOpponentSeat,
@@ -1393,19 +1403,21 @@ void bindSearch(nb::module_ &m) {
             [](const ReplayBuffer &buffer, const EncodingConfig &c,
                const std::vector<std::pair<int, int>> &positions,
                int threads, double cityWeight, double cutOffWeight, double searchWeight,
-               double valueLambda) {
+               double valueLambda, double styleWeight) {
                 return exampleDict(c, positions.size(), [&](const ExampleArrays &out) {
                     buffer.encode(positions, c, out, threads,
                                   {.lambda = valueLambda, .cityWeight = cityWeight,
-                                   .searchWeight = searchWeight, .cutOffWeight = cutOffWeight});
+                                   .searchWeight = searchWeight, .cutOffWeight = cutOffWeight,
+                                   .styleWeight = styleWeight});
                 });
             },
             "encoding"_a, "positions"_a, "threads"_a = 8, "city_weight"_a = 0.0,
             "cut_off_weight"_a = 1.0, "search_weight"_a = 0.0, "value_lambda"_a = 1.0,
+            "style_weight"_a = 0.0,
             nb::sig("def encode(self, encoding: Encoding, positions: "
                     "collections.abc.Sequence[tuple[int, int]], threads: int = 8, "
                     "city_weight: float = 0.0, cut_off_weight: float = 1.0, search_weight: float = 0.0, "
-                    "value_lambda: float = 1.0) "
+                    "value_lambda: float = 1.0, style_weight: float = 0.0) "
                     "-> dict[str, numpy.typing.NDArray[typing.Any]]"),
             "Training examples at those positions, like Encoding.encode_examples. "
             "The positions only hold until the next add(): from another "
@@ -1415,7 +1427,7 @@ void bindSearch(nb::module_ &m) {
             [](const ReplayBuffer &buffer, const EncodingConfig &c, int count,
                std::uint64_t seed, int perGame, int threads, bool augment,
                double cityWeight, double cutOffWeight, double searchWeight,
-               bool positions, double valueLambda) {
+               bool positions, double valueLambda, double styleWeight) {
                 std::vector<std::pair<std::uint64_t, int>> drawn;
                 ExampleDict d = exampleDict(c, static_cast<std::size_t>(count),
                                             [&](const ExampleArrays &out) {
@@ -1423,7 +1435,8 @@ void bindSearch(nb::module_ &m) {
                                         {.lambda = valueLambda,
                                          .cityWeight = cityWeight,
                                          .searchWeight = searchWeight,
-                                         .cutOffWeight = cutOffWeight},
+                                         .cutOffWeight = cutOffWeight,
+                                         .styleWeight = styleWeight},
                                         positions ? &drawn : nullptr);
                 });
                 if (positions) {
@@ -1440,12 +1453,13 @@ void bindSearch(nb::module_ &m) {
             },
             "encoding"_a, "count"_a, "seed"_a, "per_game"_a = 4, "threads"_a = 8,
             "augment"_a = false, "city_weight"_a = 0.0, "cut_off_weight"_a = 1.0, "search_weight"_a = 0.0,
-            "positions"_a = false, "value_lambda"_a = 1.0,
+            "positions"_a = false, "value_lambda"_a = 1.0, "style_weight"_a = 0.0,
             nb::sig("def sample_examples(self, encoding: Encoding, count: int, "
                     "seed: int, per_game: int = 4, threads: int = 8, "
                     "augment: bool = False, city_weight: float = 0.0, "
                     "cut_off_weight: float = 1.0, search_weight: float = 0.0, "
-                    "positions: bool = False, value_lambda: float = 1.0) "
+                    "positions: bool = False, value_lambda: float = 1.0, "
+                    "style_weight: float = 0.0) "
                     "-> dict[str, numpy.typing.NDArray[typing.Any]]"),
             "Random training examples, sampled and encoded at once, so safe "
             "while another thread adds games. With augment, each is seen "
@@ -1453,7 +1467,9 @@ void bindSearch(nb::module_ &m) {
             "reflections). city_weight blends the value target with the "
             "final city lead (early in a run); cut_off_weight is the "
             "value weight of positions from games cut off by the turn limit or "
-            "a stalemate. With positions, the dict also has game_seeds and "
+            "a stalemate; style_weight blends a strategy-styled seat's value "
+            "target with its final progress in the strategy "
+            "(ValueTarget::styleWeight). With positions, the dict also has game_seeds and "
             "moves [B]: which positions were drawn, to encode again later "
             "(Encoding.encode_examples).")
         .def("game_seeds", &ReplayBuffer::gameSeeds, "without_estimates"_a = false,
@@ -1845,7 +1861,13 @@ void bindEncoding(nb::module_ &m) {
     m.def("complete_record", &completeRecord, "record"_a,
           "Fills in a record's outcome and targets by replaying it (completeRecord), as "
           "self-play does when a game ends.");
-    m.def("style_progress", &styleProgress, "game"_a, "player"_a, "unit"_a,
+    m.def("strategy_progress", &strategyProgress, "game"_a, "player"_a, "kind"_a,
+          "A player's progress in a strategy, in [0, 1]: EXPANSION the share of the "
+          "map's villages owned (a unit on an unclaimed one counting half; capitals "
+          "don't count), ECONOMY the share of all income.");
+    m.def("style_progress",
+          nb::overload_cast<const Game &, int, UnitTypes::UnitType>(&styleProgress),
+          "game"_a, "player"_a, "unit"_a,
           "A player's progress toward fielding `unit`, in [0, 1]: half the share of the "
           "techs on its tech path they own, half the share of their army's worth (unit "
           "costs) in it.");

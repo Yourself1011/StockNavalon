@@ -113,7 +113,8 @@ TEST_CASE("a mirrored game's record keeps its own map and its forced outcomes") 
     forced.daggers = std::vector<std::pair<int, int>>{{20, 1}, {21, 6}};
     GameRecord saved = r;
     saved.bannedTechs = {TechSet{}.set(TechTypes::ARCHERY), TechSet{}};
-    saved.styles = {PlayerStyle{}, PlayerStyle{UnitTypes::KNIGHT, 0.3}};
+    saved.styles = {PlayerStyle{.strength = 0.3, .kind = StyleKinds::EXPANSION},
+                    PlayerStyle{UnitTypes::KNIGHT, 0.3}};
     saved.moves[0].forced = forced;
     saved.moves[1].revealed = std::make_pair(1, std::vector<int>{40, 41});
     GameRecord loaded = recordsFromText(recordsToText({saved, records[0]})).at(0);
@@ -281,7 +282,7 @@ TEST_CASE("style games: both seats or one styled toward a unit the armies neglec
     // the armies spend only on archers: weight 0, never drawn
     config.armySpending.assign(UnitTypes::UNIT_TYPE_SIZE, 0.0);
     config.armySpending[UnitTypes::ARCHER] = 100;
-    int mirrors = 0, ones = 0, naval = 0;
+    int mirrors = 0, ones = 0, naval = 0, strategies = 0;
     std::set<int> units;
     std::vector<GameRecord> records = playSession(config, 48, 37);
     for (const GameRecord &r : records) {
@@ -289,10 +290,16 @@ TEST_CASE("style games: both seats or one styled toward a unit the armies neglec
         int styled = 0;
         for (int seat = 0; seat < 2; seat++) {
             const PlayerStyle &s = r.styles[seat];
-            if (s.unit == UnitTypes::UNIT_TYPE_SIZE) {
+            if (!s.any()) {
                 continue;
             }
             styled++;
+            CHECK(s.strength == doctest::Approx(0.3));
+            if (s.kind != StyleKinds::UNIT) {
+                CHECK(s.unit == UnitTypes::UNIT_TYPE_SIZE);
+                strategies++;
+                continue;
+            }
             CHECK(s.unit != UnitTypes::ARCHER);
             CHECK((unitInfo(s.unit).trainable || upgradedBoat(s.unit)));
             // no boats on Drylands
@@ -300,7 +307,6 @@ TEST_CASE("style games: both seats or one styled toward a unit the armies neglec
                 CHECK_FALSE(unitInfo(s.unit).abilities.test(Abilities::WATER));
             }
             naval += upgradedBoat(s.unit);
-            CHECK(s.strength == doctest::Approx(0.3));
             units.insert(s.unit);
         }
         CHECK(styled >= 1);
@@ -313,11 +319,37 @@ TEST_CASE("style games: both seats or one styled toward a unit the armies neglec
         Game game = r.start();
         CHECK(makeView(game, 0).styles == r.styles);
         CHECK(r.replaysLegally());
+        // a strategy-styled seat's progress at the end, for its value target;
+        // none for a seat without one, and none at all in a unit style game
+        const bool strategy = std::any_of(r.styles.begin(), r.styles.end(), [](const PlayerStyle &s) {
+            return s.kind != StyleKinds::UNIT;
+        });
+        REQUIRE(r.finalStyleProgress.size() == (strategy ? 2u : 0u));
+        for (std::size_t seat = 0; seat < r.finalStyleProgress.size(); seat++) {
+            const float p = r.finalStyleProgress[seat];
+            CHECK(std::isnan(p) == (r.styles[seat].kind == StyleKinds::UNIT));
+            if (!std::isnan(p)) {
+                CHECK((p >= 0 && p <= 1));
+            }
+        }
+        // and they survive a save and load
+        const GameRecord loaded = recordsFromText(recordsToText({r})).at(0);
+        CHECK(loaded.styles == r.styles);
+        REQUIRE(loaded.finalStyleProgress.size() == r.finalStyleProgress.size());
+        for (std::size_t seat = 0; seat < r.finalStyleProgress.size(); seat++) {
+            CHECK((std::isnan(loaded.finalStyleProgress[seat]) ==
+                   std::isnan(r.finalStyleProgress[seat])));
+            if (!std::isnan(r.finalStyleProgress[seat])) {
+                CHECK(loaded.finalStyleProgress[seat] ==
+                      doctest::Approx(r.finalStyleProgress[seat]));
+            }
+        }
     }
     CHECK(mirrors >= 6);
     CHECK(ones >= 6);
     CHECK(units.size() >= 4);
     CHECK(naval >= 2);
+    CHECK(strategies >= 2);
     // what a game's armies spent, by unit type, both seats' or one's
     GameRecord trained;
     trained.moves.push_back({.player = 0, .command = {CommandTypes::TRAIN, 3, -1, UnitTypes::ARCHER}});
@@ -793,6 +825,17 @@ TEST_CASE("the value target can blend in the city lead, and cut-off games weigh 
     CHECK(value[0] == 1);
     CHECK(value[1] == doctest::Approx(0.4));
     CHECK(weight[1] == 1);
+    // a strategy-styled seat's target: partly how far it got in its strategy
+    decided.styles = {PlayerStyle{.strength = 0.3, .kind = StyleKinds::EXPANSION}, PlayerStyle{}};
+    decided.finalStyleProgress = {0.8f, std::nanf("")};
+    CHECK(decided.styleValue(0) == doctest::Approx(0.6));
+    CHECK(std::isnan(decided.styleValue(1)));
+    std::vector<GameRecord> styled = {decided};
+    encodeExamples(styled, {{0, 0}}, enc, out, 1, {}, {.styleWeight = 0.3});
+    CHECK(value[0] == doctest::Approx(0.7 * 1 + 0.3 * 0.6));
+    // without the weight, or for an unstyled seat, the result alone
+    encodeExamples(styled, {{0, 0}}, enc, out);
+    CHECK(value[0] == 1);
 }
 
 TEST_CASE("examples count the positions in their player's turn") {
@@ -1473,7 +1516,7 @@ TEST_CASE("handicap games: one side's head start, recorded, replayed and encoded
     std::filesystem::remove(path);
     EncodingConfig enc;
     // the end of the global vector before the players' bans
-    const int G = globalCount(enc) - 2 * UnitTypes::UNIT_TYPE_SIZE;
+    const int G = globalCount(enc) - (2 * UnitTypes::UNIT_TYPE_SIZE + 2 * (StyleKinds::STYLE_KIND_SIZE - 1));
     for (std::size_t g = 0; g < records.size(); g++) {
         const GameRecord &r = records[g];
         REQUIRE(r.headStart.size() == 2);
@@ -1529,7 +1572,7 @@ TEST_CASE("handicap games by income: one side's capital earns more, recorded and
     std::filesystem::remove(path);
     EncodingConfig enc;
     // the end of the global vector before the players' bans
-    const int G = globalCount(enc) - 2 * UnitTypes::UNIT_TYPE_SIZE;
+    const int G = globalCount(enc) - (2 * UnitTypes::UNIT_TYPE_SIZE + 2 * (StyleKinds::STYLE_KIND_SIZE - 1));
     for (std::size_t g = 0; g < records.size(); g++) {
         const GameRecord &r = records[g];
         REQUIRE(r.capitalIncome.size() == 2);

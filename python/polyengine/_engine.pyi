@@ -102,6 +102,13 @@ class ImprovementType(enum.IntEnum):
 
     BRIDGE = 31
 
+class StyleKind(enum.IntEnum):
+    UNIT = 0
+
+    EXPANSION = 1
+
+    ECONOMY = 2
+
 class UnitType(enum.IntEnum):
     WARRIOR = 0
 
@@ -1140,6 +1147,13 @@ class SearchConfig:
     def style_strength(self, arg: float, /) -> None: ...
 
     @property
+    def style_kind(self) -> StyleKind:
+        """what the style heads for: a unit (style_unit) or a strategy"""
+
+    @style_kind.setter
+    def style_kind(self, arg: StyleKind, /) -> None: ...
+
+    @property
     def turn_search(self) -> bool: ...
 
     @turn_search.setter
@@ -1250,6 +1264,13 @@ class SelfPlayConfig:
 
     @style_strength.setter
     def style_strength(self, arg: float, /) -> None: ...
+
+    @property
+    def style_strategy_weight(self) -> float:
+        """each strategy style's weight in a style game's draw"""
+
+    @style_strategy_weight.setter
+    def style_strategy_weight(self, arg: float, /) -> None: ...
 
     @property
     def army_spending(self) -> list[float]:
@@ -1532,8 +1553,8 @@ class GameRecord:
         """whether any player had techs banned"""
 
     @property
-    def styles(self) -> list[tuple[UnitType, float] | None]:
-        """Per seat, its style: (unit, strength), or None."""
+    def styles(self) -> list[tuple[StyleKind, UnitType | None, float] | None]:
+        """Per seat, its style: (kind, unit or None, strength), or None."""
 
     @property
     def styled(self) -> bool:
@@ -1802,14 +1823,14 @@ class ReplayBuffer:
         Random (game, move) positions with a policy target, in groups of per_game from the same game (replayed once for the group).
         """
 
-    def encode(self, encoding: Encoding, positions: Sequence[tuple[int, int]], threads: int = 8, city_weight: float = 0.0, cut_off_weight: float = 1.0, search_weight: float = 0.0, value_lambda: float = 1.0) -> dict[str, numpy.typing.NDArray[Any]]:
+    def encode(self, encoding: Encoding, positions: Sequence[tuple[int, int]], threads: int = 8, city_weight: float = 0.0, cut_off_weight: float = 1.0, search_weight: float = 0.0, value_lambda: float = 1.0, style_weight: float = 0.0) -> dict[str, numpy.typing.NDArray[Any]]:
         """
         Training examples at those positions, like Encoding.encode_examples. The positions only hold until the next add(): from another thread than the one adding, use sample_examples.
         """
 
-    def sample_examples(self, encoding: Encoding, count: int, seed: int, per_game: int = 4, threads: int = 8, augment: bool = False, city_weight: float = 0.0, cut_off_weight: float = 1.0, search_weight: float = 0.0, positions: bool = False, value_lambda: float = 1.0) -> dict[str, numpy.typing.NDArray[Any]]:
+    def sample_examples(self, encoding: Encoding, count: int, seed: int, per_game: int = 4, threads: int = 8, augment: bool = False, city_weight: float = 0.0, cut_off_weight: float = 1.0, search_weight: float = 0.0, positions: bool = False, value_lambda: float = 1.0, style_weight: float = 0.0) -> dict[str, numpy.typing.NDArray[Any]]:
         """
-        Random training examples, sampled and encoded at once, so safe while another thread adds games. With augment, each is seen through a random one of the map's 8 symmetries (rotations and reflections). city_weight blends the value target with the final city lead (early in a run); cut_off_weight is the value weight of positions from games cut off by the turn limit or a stalemate. With positions, the dict also has game_seeds and moves [B]: which positions were drawn, to encode again later (Encoding.encode_examples).
+        Random training examples, sampled and encoded at once, so safe while another thread adds games. With augment, each is seen through a random one of the map's 8 symmetries (rotations and reflections). city_weight blends the value target with the final city lead (early in a run); cut_off_weight is the value weight of positions from games cut off by the turn limit or a stalemate; style_weight blends a strategy-styled seat's value target with its final progress in the strategy (ValueTarget::styleWeight). With positions, the dict also has game_seeds and moves [B]: which positions were drawn, to encode again later (Encoding.encode_examples).
         """
 
     def game_seeds(self, without_estimates: bool = False) -> list[int]:
@@ -1898,7 +1919,7 @@ def play_random_games(games: int, tribes: Sequence[Tribe], type: MapType = MapTy
     Plays random games on generated maps. Returns (winner, turns) for each; winner is -1 if the turn limit came first.
     """
 
-ENCODING_VERSION: int = 20
+ENCODING_VERSION: int = 21
 
 RULES_VERSION: int = 88
 
@@ -1923,6 +1944,11 @@ def unit_spending(record: GameRecord, seat: int = -1) -> list[float]:
 def complete_record(record: GameRecord) -> None:
     """
     Fills in a record's outcome and targets by replaying it (completeRecord), as self-play does when a game ends.
+    """
+
+def strategy_progress(game: Game, player: int, kind: StyleKind) -> float:
+    """
+    A player's progress in a strategy, in [0, 1]: EXPANSION the share of the map's villages owned (a unit on an unclaimed one counting half; capitals don't count), ECONOMY the share of all income.
     """
 
 def style_progress(game: Game, player: int, unit: UnitType) -> float:

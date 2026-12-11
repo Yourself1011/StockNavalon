@@ -1,5 +1,6 @@
 #include "record.h"
 #include "parallel.h"
+#include "search.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -69,6 +70,19 @@ void completeRecord(GameRecord &r) {
             r.finalCities[city.owner]++;
         }
     }
+    // each strategy-styled seat's progress in its strategy, for the value
+    // target's style term
+    r.finalStyleProgress.clear();
+    if (std::any_of(r.styles.begin(), r.styles.end(),
+                    [](const PlayerStyle &s) { return s.kind != StyleKinds::UNIT; })) {
+        for (int p = 0; p < players; p++) {
+            const PlayerStyle style = game.style(p);
+            r.finalStyleProgress.push_back(
+                style.kind != StyleKinds::UNIT
+                    ? static_cast<float>(strategyProgress(game, p, style.kind))
+                    : std::nanf(""));
+        }
+    }
     // for the side targets: who owns each tile now, and each player's latest
     // published score at each turn
     r.finalTerritory.resize(game.size * game.size);
@@ -119,6 +133,14 @@ bool GameRecord::replaysLegally() const {
         }
     }
     return true;
+}
+
+float GameRecord::styleValue(int player) const {
+    if (player < 0 || player >= static_cast<int>(finalStyleProgress.size()) ||
+        std::isnan(finalStyleProgress[player])) {
+        return std::nanf("");
+    }
+    return 2 * finalStyleProgress[player] - 1;
 }
 
 float GameRecord::cityValue(int player) const {
@@ -307,11 +329,26 @@ void writeRecords(std::ostream &out, const std::vector<GameRecord> &records) {
                 out << ' ' << banned.to_ullong();
             }
         }
-        // each seat's style: its unit and strength
+        // each seat's style: its unit and strength, then its kind if any
+        // seat's is a strategy
         if (!r.styles.empty()) {
             out << " styles " << r.styles.size();
             for (const PlayerStyle &style : r.styles) {
                 out << ' ' << style.unit << ' ' << style.strength;
+            }
+            if (std::any_of(r.styles.begin(), r.styles.end(),
+                            [](const PlayerStyle &s) { return s.kind != StyleKinds::UNIT; })) {
+                out << " kinds";
+                for (const PlayerStyle &style : r.styles) {
+                    out << ' ' << style.kind;
+                }
+            }
+            // their final progress in their strategies (nan for none)
+            if (!r.finalStyleProgress.empty()) {
+                out << " progress " << r.finalStyleProgress.size();
+                for (float p : r.finalStyleProgress) {
+                    out << ' ' << (std::isnan(p) ? -1.0f : p);
+                }
             }
         }
         if (r.fixedMap) {
@@ -504,6 +541,22 @@ std::vector<GameRecord> readRecords(std::istream &in, const std::string &path) {
                                 header >> unit >> style.strength;
                                 style.unit = static_cast<UnitTypes::UnitType>(unit);
                             }
+                        } else if (next == "progress") {
+                            std::size_t seats;
+                            header >> seats;
+                            r.finalStyleProgress.resize(seats);
+                            for (float &p : r.finalStyleProgress) {
+                                header >> p;
+                                if (p < 0) {
+                                    p = std::nanf("");
+                                }
+                            }
+                        } else if (next == "kinds") {
+                            for (PlayerStyle &style : r.styles) {
+                                int kind;
+                                header >> kind;
+                                style.kind = static_cast<StyleKinds::StyleKind>(kind);
+                            }
                         } else if (next == "map") {
                             r.fixedMap = parseMap(header);
                         } else {
@@ -668,9 +721,14 @@ void encodeExamples(const std::vector<GameRecord> &records,
             if (value.searchWeight > 0 && !std::isnan(m.rootValue)) {
                 result = (1 - value.searchWeight) * result + value.searchWeight * m.rootValue;
             }
-            out.value[i] = static_cast<float>(
-                (1 - value.cityWeight) * result +
-                value.cityWeight * record.cityValue(player));
+            double target =
+                (1 - value.cityWeight) * result + value.cityWeight * record.cityValue(player);
+            // a strategy-styled seat's: partly how far it got in its strategy
+            if (const float style = record.styleValue(player);
+                value.styleWeight > 0 && !std::isnan(style)) {
+                target = (1 - value.styleWeight) * target + value.styleWeight * style;
+            }
+            out.value[i] = static_cast<float>(target);
             out.valueWeight[i] = !record.valueCounts(game.turn) ? 0.0f
                                  : record.winner >= 0           ? 1.0f
                                                     : static_cast<float>(value.cutOffWeight);

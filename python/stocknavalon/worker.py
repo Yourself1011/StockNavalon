@@ -85,6 +85,7 @@ def self_play_settings(args: argparse.Namespace, fog_share: float) -> pe.SelfPla
         style_mirror_share=getattr(args, "style_mirror_share", 0.0),
         style_share=getattr(args, "style_share", 0.0),
         style_strength=getattr(args, "style_strength", 0.3),
+        style_strategy_weight=getattr(args, "style_strategy_weight", 1.0),
         handicap_stars=args.handicap_stars,
         handicap_income_share=args.handicap_income_share,
         handicap_income=args.handicap_income,
@@ -158,6 +159,10 @@ class Worker:
         self._spending = collections.deque(maxlen=RECENT_GAMES)
         # whether each of the latest styled sides trained its style's unit
         self._fielded = collections.deque(maxlen=RECENT_GAMES)
+        # the tiles each side owned at the end: ordinary games' sides, and
+        # each strategy style's styled sides
+        self._territory = {kind: collections.deque(maxlen=RECENT_GAMES)
+                           for kind in ("plain", "expansion", "economy")}
         # opponent-pool games: how the current network did in each (1 won,
         # 0 lost, 0.5 neither), and the games played of each kind
         self._pool = collections.deque(maxlen=RECENT_GAMES)
@@ -260,6 +265,9 @@ class Worker:
                              for u in np.argsort(-spent)[:4] if spent[u] > 0}
         if self._fielded:
             out["style_fielded"] = round(float(np.mean(self._fielded)), 3)
+        if any(self._territory[k] for k in ("expansion", "economy")):
+            out["style_territory"] = {k: round(float(np.mean(v)), 1)
+                                      for k, v in self._territory.items() if v}
         return out
 
     def _play_pool(self, runner: PoolPlay, outbox) -> bool:
@@ -357,9 +365,21 @@ class Worker:
             outbox.put(("games", pe.records_to_text(kept), pe.records_to_text(held),
                         len(games), int(stats["evaluated"]) - counted[0]))
             # whether each styled side trained its unit at all
+            # whether each unit-styled side trained its unit at all, and the
+            # tiles strategy-styled sides held at the end against ordinary ones
             self._fielded.extend(
-                pe.unit_spending(g, seat)[int(style[0])] > 0
-                for g in games for seat, style in enumerate(g.styles) if style)
+                pe.unit_spending(g, seat)[int(style[1])] > 0
+                for g in games for seat, style in enumerate(g.styles)
+                if style and style[0] == pe.StyleKind.UNIT)
+            for g in games:
+                owners = list(g.final_territory)
+                for seat, style in enumerate(g.styles):
+                    if style and style[0] != pe.StyleKind.UNIT and owners:
+                        self._territory[style[0].name.lower()].append(owners.count(seat))
+            for g in ordinary:
+                owners = list(g.final_territory)
+                if owners:
+                    self._territory["plain"].extend(owners.count(s) for s in range(len(g.tribes)))
             # what ordinary games' armies spend, for what style games draw from
             self._spending.extend(pe.unit_spending(g) for g in ordinary)
             if self._spending:

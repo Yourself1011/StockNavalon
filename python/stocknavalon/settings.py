@@ -67,9 +67,9 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
     g.add_argument("--style", nargs="+", default=None, metavar="none|UNIT:STRENGTH",
                    help="a style for the side's own choices: moves chosen as if each "
                         "position were worth STRENGTH x its progress toward fielding UNIT "
-                        "more (knight:0.3; SearchConfig::styleUnit; the values stay pure). "
-                        "For opponents only, never a side that trains. One per side, as "
-                        "--turn-search")
+                        "more (knight:0.3; SearchConfig::styleUnit; the values stay pure), "
+                        "or in a strategy (expansion:0.3, economy:0.3; styleKind). One per "
+                        "side, as --turn-search")
     g.add_argument("--evaluations", type=int, default=evaluations,
                    help="the budget per determinized game in network evaluations "
                         "instead of --simulations (a sampled turn costs one per "
@@ -77,14 +77,18 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
 
 
 def style_value(value: str | None) -> tuple:
-    """A --style value: (unit, strength), or (None, 0) for none."""
+    """A --style value: (unit, strength, kind), the unit None for a strategy
+    style (expansion, economy), or (None, 0, None) for none."""
     if value is None or value == "none":
-        return None, 0.0
-    unit, _, strength = value.partition(":")
+        return None, 0.0, None
+    name, _, strength = value.partition(":")
     try:
-        return pe.UnitType[unit.upper()], float(strength)
+        if name.upper() in ("EXPANSION", "ECONOMY"):
+            return None, float(strength), pe.StyleKind[name.upper()]
+        return pe.UnitType[name.upper()], float(strength), pe.StyleKind.UNIT
     except (KeyError, ValueError):
-        raise SystemExit(f"--style: {value!r} isn't UNIT:STRENGTH (e.g. knight:0.3)")
+        raise SystemExit(f"--style: {value!r} isn't UNIT:STRENGTH or "
+                         f"expansion|economy:STRENGTH (e.g. knight:0.3)")
 
 
 def turn_search_values(values: list[str] | None) -> list[int | None]:
@@ -138,9 +142,10 @@ def side_searches(args: argparse.Namespace, sides: int, **overrides) -> list[pe.
             fields["backup"] = BACKUPS[backups[side]]
         if merges[side] is not None:
             fields["transpositions"] = merges[side] == "on"
-        unit, strength = style_value(styles[side])
-        if unit is not None:
+        unit, strength, kind = style_value(styles[side])
+        if kind is not None:
             fields["style_unit"], fields["style_strength"] = unit, strength
+            fields["style_kind"] = kind
         fields.update(overrides)
         out.append(pe.search_config(**fields))
     return out

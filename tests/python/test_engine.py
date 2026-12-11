@@ -119,7 +119,7 @@ def test_encoding_shapes_and_round_trip():
     import numpy as np
 
     enc = pe.Encoding(map_size=11, players=2)
-    assert (enc.plane_count, enc.global_count, enc.action_count) == (107, 149 + 2 * len(pe.UnitType), 26410)
+    assert (enc.plane_count, enc.global_count, enc.action_count) == (107, 149 + 2 * len(pe.UnitType) + 2 * (len(pe.StyleKind) - 1), 26410)
     tribes = [pe.Tribe.IMPERIUS, pe.Tribe.BARDUR]
     game = pe.Game(pe.generate_map(tribes, size=11, seed=3), tribes, seed=3)
 

@@ -226,7 +226,7 @@ class Trainer:
                  gpu_lock=None, augment: bool = True, ema_decay: float = 0.999,
                  cut_off_weight: float = 1.0, value_share: float = 1.0,
                  search_value_weight: float = 0.0, value_per_turn: bool = False,
-                 value_lambda: float = 1.0):
+                 value_lambda: float = 1.0, style_value_weight: float = 0.0):
         self.model, self.encoding, self.device = model, encoding, device
         # An exponential moving average of the weights (decay about 1,000
         # steps), what self-play and gating use: with a fixed learning rate
@@ -251,6 +251,9 @@ class Trainer:
         # the value target a lambda-return of the player's later search
         # values ending in the result (ValueTarget::lambda); 1: the result
         self.value_lambda = value_lambda
+        # a strategy-styled side's value target partly its final progress in
+        # the strategy (ValueTarget::styleWeight)
+        self.style_value_weight = style_value_weight
         # Each player turn weighs the same in the value loss, however many
         # moves it took: positions are sampled per move, and the side that's
         # winning makes more moves, so under fog, where positions look
@@ -281,7 +284,8 @@ class Trainer:
                                       city_weight=city_weight,
                                       cut_off_weight=self.cut_off_weight,
                                       search_weight=self.search_value_weight,
-                                      value_lambda=self.value_lambda)
+                                      value_lambda=self.value_lambda,
+                                      style_weight=self.style_value_weight)
 
     def set_learning_rate(self, rate: float):
         for group in self.optimizer.param_groups:

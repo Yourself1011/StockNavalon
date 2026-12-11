@@ -137,12 +137,17 @@ struct SelfPlayConfig {
     // drawn among the trainable ones and the boats upgraded from a Raft (none
     // on Drylands) with weight 1 - its share of armySpending: per unit type,
     // what the network's recent armies spent training or upgrading to it
-    // (any scale; empty: evenly), so the units it neglects come up most. A mirror is a fair game in which both sides learn the unit;
-    // one styled side shows the other an army it doesn't play itself. A
-    // match side with a style in its sideSearch is styled the same way.
+    // (any scale; empty: evenly), so the units it neglects come up most;
+    // and the strategies (StyleKinds: expanding, the economy), each weighing
+    // styleStrategyWeight. A mirror is a fair game in which both sides learn
+    // the unit or strategy; one styled side shows the other a game it doesn't
+    // play itself. A match side with a style in its sideSearch is styled the
+    // same way.
     double styleMirrorShare = 0;
     double styleShare = 0;
     double styleStrength = 0.3;
+    // each strategy style's weight in the draw, beside a unit's 1 - share
+    double styleStrategyWeight = 1.0;
     std::vector<double> armySpending;
     int planTurns = 20;
     double planWhenAhead = std::nan("");

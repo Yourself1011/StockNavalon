@@ -238,6 +238,9 @@ def pretty(e: dict[str, Any]) -> str:
                 "armies: " + ", ".join(f"{u} {100 * v:.0f}%" for u, v in e["armies"].items())
                 + (f", styled sides fielding their unit {100 * e['style_fielded']:.0f}%"
                    if e.get("style_fielded") is not None else "")
+                + (", tiles at the end " + ", ".join(
+                    f"{k} {v:g}" for k, v in e["style_territory"].items())
+                   if e.get("style_territory") else "")
                 + "  |  "
                 if e.get("armies")
                 else ""
@@ -628,13 +631,23 @@ def parser() -> argparse.ArgumentParser:
         default=0.1,
         help="share of self-play games with both sides styled toward the same "
         "unit, drawn by 1 - its share of the network's recent armies' spending, "
-        "so it learns to play, and play against, units it neglects; public, and "
+        "or the same strategy (expansion, economy; --style-strategy-weight), "
+        "so it learns to play, and play against, what it neglects; public, and "
         "kept out of the held-out games and the self-play measures",
     )
     p.add_argument("--style-share", type=float, default=0.05,
                    help="share of self-play games with one side, at random, styled the same way")
     p.add_argument("--style-strength", type=float, default=0.3,
                    help="a style game's strength (SearchConfig::styleStrength)")
+    p.add_argument("--style-value-weight", type=float, default=0.3,
+                   help="in a strategy style game, the share of the styled side's value "
+                   "target from its final progress in the strategy (2 x progress - 1; "
+                   "ValueTarget::styleWeight): what teaches the network to play a "
+                   "strategy over the whole game, where the search's nudge sees a turn "
+                   "or so")
+    p.add_argument("--style-strategy-weight", type=float, default=1.0,
+                   help="each strategy style's (expansion, economy) weight in a style game's "
+                   "draw, beside each unit's 1 - its share of the armies' spending")
     p.add_argument(
         "--handicap-share",
         type=float,
@@ -934,6 +947,7 @@ def make_trainer(
         search_value_weight=args.search_value_weight,
         value_per_turn=args.value_per_turn,
         value_lambda=args.value_lambda,
+        style_value_weight=args.style_value_weight,
     )
 
 
@@ -1585,8 +1599,10 @@ def status(
         "crazy_pool": player.crazy_pool(),
         # the latest ordinary games' armies: the top unit types by spending
         "armies": player.armies(),
-        # the share of the latest styled sides that trained their unit
+        # the share of the latest unit-styled sides that trained their unit,
+        # and the tiles strategy-styled sides held at the end
         "style_fielded": player.style_fielded(),
+        "style_territory": player.measure("style_territory"),
         "commands_per_turn": (
             None
             if player.commands_per_turn() is None
@@ -1849,6 +1865,11 @@ class SelfPlayThread(threading.Thread):
         the top unit types' shares."""
         with self._lock:
             return None if self._measures is None else self._measures.get("armies")
+
+    def measure(self, name: str):
+        """One of the worker's latest measures, or None."""
+        with self._lock:
+            return None if self._measures is None else self._measures.get(name)
 
     def style_fielded(self) -> float | None:
         """The share of the latest style games' styled sides that trained

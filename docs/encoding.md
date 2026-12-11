@@ -16,7 +16,7 @@ constexpr int ENCODING_VERSION = 17;
 - **Versioning:** `ENCODING_VERSION` goes up whenever the meaning of any plane, slot or target changes. Game records hold commands, so they always encode with the current version. New inputs go last, so older networks still load (`load_weights` in `model.py`: zero weights for new inputs, fresh weights for new or reshaped heads in `NEWER_HEADS`; dropped global inputs, by the saved width, in `DROPPED_GLOBALS`). What each version added:
   - 2: opponents' tribes hidden until met; starting scores. 3: climate planes, possible tribes, climates seen. 4: opening changes, capital position. 5: the `unexplored` belief head.
   - 6: map type. 7: stars and income side targets. 8: short-term value side targets. 9: shore planes. 10: reach planes, city-danger globals. 11: lethal plane, doomed-defender globals. 12: turns-left side target.
-  - 13: head start. 14: capital income bonus. 15: reach and danger follow the current movement rules (no layout change). 16: the AquaCrop plane and AquaCrop in the `unexplored` head. 17: the lighthouse finder plane. 18: banned techs. 19: gifted techs. 20: both dropped (0 in every ordinary game, so older networks load without their columns), styles added.
+  - 13: head start. 14: capital income bonus. 15: reach and danger follow the current movement rules (no layout change). 16: the AquaCrop plane and AquaCrop in the `unexplored` head. 17: the lighthouse finder plane. 18: banned techs. 19: gifted techs. 20: both dropped (0 in every ordinary game, so older networks load without their columns), styles added. 21: strategy styles.
 
 ## 2. Conventions
 
@@ -123,7 +123,7 @@ A city is captured by a unit that starts its turn on it, so an empty city an ene
 
 ## 4. Global vector: `[G]`
 
-G = 70 + 35P + 45(P − 1), which is **185** for P = 2 (18 unit types a player could be styled toward).
+G = 70 + 37P + 45(P − 1), which is **189** for P = 2 (18 unit types and 2 strategies a player could be styled toward).
 
 | Features | Count | Value |
 | --- | --- | --- |
@@ -154,6 +154,7 @@ G = 70 + 35P + 45(P − 1), which is **185** for P = 2 (18 unit types a player c
 | head start | P | per relative player, the extra stars they started with in a handicap game (`GameSettings::headStart`, public), ÷ 50; 0 in ordinary games |
 | capital income | P | per relative player, their capital income above `Rules::CAPITAL_INCOME` (`GameSettings::capitalIncome`, public; the game's bot handicap), ÷ 30, as income is |
 | styles | 18P | per relative player, its style's strength at the unit it heads for (`GameSettings::styles`, public; a style game's or a styled match side's); all 0 in ordinary games |
+| strategy styles | 2P | per relative player, its style's strength at the strategy it heads for (expansion, economy; `PlayerStyle::kind`); all 0 otherwise |
 
 ### 4.1 Score features: exact numbers, not raw history
 

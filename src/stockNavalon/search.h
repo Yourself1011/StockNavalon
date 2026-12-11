@@ -93,8 +93,14 @@ struct SearchConfig {
     // games, whose styled sides train with the style in the network's input
     // (GameSettings::styles). With Gumbel, the style's own moves (advancesStyle)
     // are always root candidates. UNIT_TYPE_SIZE: none.
+    // A strategy style (styleKind EXPANSION or ECONOMY) heads for that
+    // instead of a unit (strategyProgress).
     UnitTypes::UnitType styleUnit = UnitTypes::UNIT_TYPE_SIZE;
     double styleStrength = 0;
+    StyleKinds::StyleKind styleKind = StyleKinds::UNIT;
+    // the style as a PlayerStyle, and whether there's one with any strength
+    PlayerStyle style() const { return {styleUnit, styleStrength, styleKind}; }
+    bool styled() const { return style().any() && styleStrength != 0; }
 
     // Turn search (notes/design.md section 9), experimental: a simulation
     // ends only at the start of a turn (or the game's end, or the horizon),
@@ -470,11 +476,21 @@ bool upgradedBoat(UnitTypes::UnitType unit);
 // path and the Port's, owning a Port, and the army's worth in that boat (other
 // Raft-family boats, on the way to it, counting half).
 double styleProgress(const Game &game, int player, UnitTypes::UnitType unit);
+// A player's progress in a strategy, in [0, 1]: for EXPANSION their share of
+// the map's villages (unclaimed, or cities founded from them: no one's
+// capital), a unit of theirs on an unclaimed village counting half; for
+// ECONOMY their share of all the players' income (0 when no one has any)
+double strategyProgress(const Game &game, int player, StyleKinds::StyleKind kind);
+// either, by the style's kind
+double styleProgress(const Game &game, int player, const PlayerStyle &style);
 // Whether a command is one of the style's own: training `unit`, or research
 // on its tech path; for an upgraded boat also building a Port, research on
 // the Port's path and upgrading to it. A styled Gumbel root always has these
 // among its candidates.
 bool advancesStyle(const Command &command, UnitTypes::UnitType unit);
+// either, by the style's kind: for EXPANSION capturing a village (not a
+// city); for ECONOMY none (the progress alone steers)
+bool advancesStyle(const Game &game, const Command &command, const PlayerStyle &style);
 
 // Whether the player to move sees each of the search's tree roots exactly as
 // the real game (their encoded views are equal): the condition for

@@ -96,6 +96,10 @@ struct GameRecord {
     std::vector<TechSet> bannedTechs;
     // each seat's style (GameSettings::styles); empty for none
     std::vector<PlayerStyle> styles;
+    // a game with a strategy style: each seat's progress in its strategy at
+    // the end (strategyProgress), NaN for a seat without one; for the value
+    // target's style term (ValueTarget::styleWeight). Empty otherwise.
+    std::vector<float> finalStyleProgress;
     // a catch-up game, whether or not the boost was ever given: its value
     // targets only count from the boost on (valueCounts)
     bool catchUp = false;
@@ -154,6 +158,10 @@ struct GameRecord {
     // the final city lead: (the player's cities - the best opponent's) /
     // (their sum), in [-1, 1]; 0 without the counts
     float cityValue(int player) const;
+    // a seat with a strategy style: its final progress in it, as 2 x
+    // progress - 1, in [-1, 1]; NaN for a seat without one (or an older
+    // record)
+    float styleValue(int player) const;
 };
 
 // Keeps the search's visits (the policy target, and what makes a move a
@@ -210,6 +218,14 @@ struct ValueTarget {
     // the result + searchWeight x the search value, before the city term
     double searchWeight = 0;
     double cutOffWeight = 1;
+    // For the positions of a seat with a strategy style: the share of the
+    // target from how far it got in it, (1 - styleWeight) x the target above
+    // + styleWeight x GameRecord::styleValue. The style is in the network's
+    // input, so this teaches what a styled side's positions are worth to it
+    // over the whole game (AlphaStar's pseudo-rewards for its strategy
+    // statistics), where the search's nudge (SearchConfig::styleStrength)
+    // only sees a turn or so ahead; ordinary positions keep pure results.
+    double styleWeight = 0;
 };
 
 // The lambda-return for `player` from turn `from` on: the game's value

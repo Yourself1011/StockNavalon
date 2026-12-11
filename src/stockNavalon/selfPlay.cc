@@ -155,13 +155,13 @@ void SelfPlaySession::startGame(Slot &slot) {
         }
     }
     // each side's style, by the seat it plays: a match side's, or a style
-    // game's toward a unit drawn by 1 - its share of the armies' spending
+    // game's toward a unit drawn by 1 - its share of the armies' spending, or
+    // a strategy
     for (int side = 0; side < 2; side++) {
         const std::optional<SearchConfig> &search = config.sideSearch[side];
-        if (search && search->styleUnit != UnitTypes::UNIT_TYPE_SIZE) {
+        if (search && search->style().any()) {
             slot.record.styles.resize(2);
-            slot.record.styles[side == slot.record.seatZeroSide ? 0 : 1] = {
-                search->styleUnit, search->styleStrength};
+            slot.record.styles[side == slot.record.seatZeroSide ? 0 : 1] = search->style();
         }
     }
     if (config.styleMirrorShare + config.styleShare > 0) {
@@ -173,8 +173,10 @@ void SelfPlaySession::startGame(Slot &slot) {
                 total += std::max(0.0, spent);
             }
             // units trained, and boats upgraded from a Raft; no boats on
-            // Drylands, which has next to no water
-            std::vector<double> weights(UnitTypes::UNIT_TYPE_SIZE, 0.0);
+            // Drylands, which has next to no water. Then the strategies, each
+            // weighing styleStrategyWeight.
+            std::vector<double> weights(UnitTypes::UNIT_TYPE_SIZE + StyleKinds::STYLE_KIND_SIZE - 1,
+                                        config.styleStrategyWeight);
             for (int u = 0; u < UnitTypes::UNIT_TYPE_SIZE; u++) {
                 const auto type = static_cast<UnitTypes::UnitType>(u);
                 const bool naval = unitInfo(type).abilities.test(Abilities::WATER);
@@ -184,12 +186,18 @@ void SelfPlaySession::startGame(Slot &slot) {
                                        ? std::max(0.0, config.armySpending[u])
                                        : 0.0;
                     weights[u] = 1 - (total > 0 ? spent / total : 0);
+                } else {
+                    weights[u] = 0;
                 }
             }
-            const PlayerStyle style{
-                static_cast<UnitTypes::UnitType>(
-                    std::discrete_distribution<int>(weights.begin(), weights.end())(slot.rng)),
-                config.styleStrength};
+            const int drawn =
+                std::discrete_distribution<int>(weights.begin(), weights.end())(slot.rng);
+            PlayerStyle style{.strength = config.styleStrength};
+            if (drawn < UnitTypes::UNIT_TYPE_SIZE) {
+                style.unit = static_cast<UnitTypes::UnitType>(drawn);
+            } else {
+                style.kind = static_cast<StyleKinds::StyleKind>(drawn - UnitTypes::UNIT_TYPE_SIZE + 1);
+            }
             slot.record.styles.assign(2, PlayerStyle{});
             if (mirror) {
                 slot.record.styles = {style, style};
@@ -349,10 +357,10 @@ void SelfPlaySession::advance(Slot &slot) {
             SearchConfig search = base;
             search.fullInformation = !slot.record.fog;
             // the seat's style, a style game's or the match side's
-            if (const PlayerStyle style = game.style(game.currentPlayer);
-                style.unit != UnitTypes::UNIT_TYPE_SIZE) {
+            if (const PlayerStyle style = game.style(game.currentPlayer); style.any()) {
                 search.styleUnit = style.unit;
                 search.styleStrength = style.strength;
+                search.styleKind = style.kind;
             }
             // with fog, the network's beliefs, once per turn: wait for them
             bool fromNetwork = !search.fullInformation && config.networkBeliefs &&

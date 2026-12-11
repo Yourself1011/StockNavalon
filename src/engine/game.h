@@ -38,11 +38,20 @@ struct IncomeBonus {
     bool operator==(const IncomeBonus &) const = default;
 };
 
-// A player's style (GameSettings::styles): the unit its search heads for,
-// and how strongly (SearchConfig::styleUnit, styleStrength)
+// What a style heads for: a unit, or a strategy (expanding, or growing the
+// economy)
+namespace StyleKinds {
+enum StyleKind { UNIT, EXPANSION, ECONOMY, STYLE_KIND_SIZE };
+} // namespace StyleKinds
+
+// A player's style (GameSettings::styles): what its search heads for, and how
+// strongly (SearchConfig::styleUnit, styleStrength, styleKind)
 struct PlayerStyle {
-    UnitTypes::UnitType unit = UnitTypes::UNIT_TYPE_SIZE;  // none
+    UnitTypes::UnitType unit = UnitTypes::UNIT_TYPE_SIZE;  // a unit style's
     double strength = 0;
+    StyleKinds::StyleKind kind = StyleKinds::UNIT;
+    // whether there's a style at all
+    bool any() const { return kind != StyleKinds::UNIT || unit != UnitTypes::UNIT_TYPE_SIZE; }
     bool operator==(const PlayerStyle &) const = default;
 };
 
@@ -504,7 +513,7 @@ class Game {
         return player >= 0 && player < static_cast<int>(settings.bannedTechs.size()) &&
                settings.bannedTechs[player].test(tech);
     }
-    // the player's style (GameSettings::styles; unit UNIT_TYPE_SIZE: none)
+    // the player's style (GameSettings::styles; PlayerStyle::any: whether any)
     PlayerStyle style(int player) const {
         return player >= 0 && player < static_cast<int>(settings.styles.size())
                    ? settings.styles[player]

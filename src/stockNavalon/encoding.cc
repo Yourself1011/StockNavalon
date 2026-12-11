@@ -249,7 +249,7 @@ int planeCount(const EncodingConfig &config) {
 }
 
 int globalCount(const EncodingConfig &config) {
-    return 64 + MapTypes::MAP_TYPE_SIZE + (17 + UnitTypes::UNIT_TYPE_SIZE) * config.players +
+    return 64 + MapTypes::MAP_TYPE_SIZE + (16 + UnitTypes::UNIT_TYPE_SIZE + StyleKinds::STYLE_KIND_SIZE) * config.players +
            45 * (config.players - 1);
 }
 
@@ -667,6 +667,14 @@ void encodeState(const Game &game, int player, const EncodingConfig &config,
         const PlayerStyle style = seat(k) < players ? view.styles[seat(k)] : PlayerStyle{};
         for (int u = 0; u < UnitTypes::UNIT_TYPE_SIZE; u++) {
             *g++ = u == style.unit ? static_cast<float>(style.strength) : 0.0f;
+        }
+    }
+    // and its strength at the strategy it heads for, if a strategy (after the
+    // units, since version 21 added them)
+    for (int k = 0; k < P; k++) {
+        const PlayerStyle style = seat(k) < players ? view.styles[seat(k)] : PlayerStyle{};
+        for (int kind = StyleKinds::UNIT + 1; kind < StyleKinds::STYLE_KIND_SIZE; kind++) {
+            *g++ = kind == style.kind ? static_cast<float>(style.strength) : 0.0f;
         }
     }
     laps.mark(profiling::ENCODE_GLOBALS);
