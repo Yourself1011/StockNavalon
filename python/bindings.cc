@@ -852,6 +852,12 @@ void bindConfigs(nb::module_ &m) {
         .def_rw("style_strength", &SelfPlayConfig::styleStrength, "a style game's strength")
         .def_rw("style_strategy_weight", &SelfPlayConfig::styleStrategyWeight,
                 "each strategy style's weight in a style game's draw")
+        .def_rw("pair_style_games", &SelfPlayConfig::pairStyleGames,
+                "one-sided style games in pairs, the style on each seat once (other games "
+                "unpaired)")
+        .def_rw("style_weights", &SelfPlayConfig::styleWeights,
+                "one-sided games' style weights (the opponent pool's draw): per unit "
+                "type, then per strategy; empty for the usual draw")
         .def_rw("army_spending", &SelfPlayConfig::armySpending,
                 "per unit type, what recent armies spent training it: style games' units "
                 "are drawn by 1 - its share")
@@ -1374,6 +1380,9 @@ void bindSearch(nb::module_ &m) {
              "starts no more. Call after submitting, before the next pending.")
         .def("set_fog_share", &SelfPlaySession::setFogShare, "share"_a,
              "The share of games started from now on that have fog.")
+        .def("set_style_draw", &SelfPlaySession::setStyleDraw, "share"_a, "weights"_a,
+             "The share of one-sided style games started from now on, and their styles' "
+             "weights: per unit type, then per strategy (SelfPlayConfig.style_weights).")
         .def("set_army_spending", &SelfPlaySession::setArmySpending, "spending"_a,
              "What style games started from now on draw from (SelfPlayConfig.army_spending).")
         .def("finish_after", &SelfPlaySession::finishAfter, "moves"_a,
@@ -1855,6 +1864,8 @@ void bindEncoding(nb::module_ &m) {
         "A record of a game about to be played from `game`'s start on `map` (a "
         "mirrored game, whose map our generator can't make): moves added with "
         "add_move as they're played, then complete_record.");
+    m.def("style_unit", &styleUnit, "unit"_a,
+          "Whether a style can head for the unit: trained, or a boat upgraded from a Raft.");
     m.def("unit_spending", &unitSpending, "record"_a, "seat"_a = -1,
           "What the game's armies (both, or one seat's) spent training each unit type "
           "(stars, per UnitType): what style games draw from (SelfPlayConfig.army_spending).");

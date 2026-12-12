@@ -148,6 +148,15 @@ struct SelfPlayConfig {
     double styleStrength = 0.3;
     // each strategy style's weight in the draw, beside a unit's 1 - share
     double styleStrategyWeight = 1.0;
+    // the one-sided games' styles by these weights instead (the opponent
+    // pool's prioritized draw, which sets styleShare too): per unit type, then
+    // per strategy (StyleKinds after UNIT), as the draw lays them out; empty
+    // for the draw above. Mirrors keep theirs.
+    std::vector<double> styleWeights;
+    // One-sided style games in pairs (the pool's style entries, for steadier
+    // win rates): the same setup twice, the style on each seat once. Other
+    // games stay unpaired. Ignored when every game is paired.
+    bool pairStyleGames = false;
     std::vector<double> armySpending;
     int planTurns = 20;
     double planWhenAhead = std::nan("");
@@ -167,6 +176,10 @@ GameRecord playGame(const SelfPlayConfig &config, Evaluator &evaluator,
 // `count` games over `threads` threads, each with its own score evaluator
 // (the bootstrap); without final values, since the score evaluator's values
 // are score leads
+// Whether a style can head for the unit: one trained, or a boat upgraded
+// from a Raft (upgradedBoat)
+bool styleUnit(UnitTypes::UnitType unit);
+
 // What a game's armies spent training each unit type, or upgrading boats to
 // it, in stars (the units' costs), per UnitTypes::UnitType: both players', or
 // one seat's. What style
@@ -314,6 +327,12 @@ class SelfPlaySession {
     void setFogShare(double share) { config.fogShare = share; }
     // what style games draw from from now on (SelfPlayConfig::armySpending)
     void setArmySpending(std::vector<double> spending) { config.armySpending = std::move(spending); }
+    // the share of one-sided style games started from now on, and their
+    // styles' weights (SelfPlayConfig::styleShare, styleWeights)
+    void setStyleDraw(double share, std::vector<double> weights) {
+        config.styleShare = share;
+        config.styleWeights = std::move(weights);
+    }
     int threads() const { return config.threads; }
     // per side, how deep its searches have gone so far (BatchedSearch::DepthStats)
     const std::array<BatchedSearch::DepthStats, 2> &depthStats() const { return depth; }
@@ -373,6 +392,10 @@ class SelfPlaySession {
     std::atomic<std::int64_t> decisionCount{0}, targetCount{0};
 
     void startGame(Slot &slot);
+    // a game's setup, from its setup number's draws (map, tribes, fog,
+    // handicaps, bans, styles: everything that comes before the game's own
+    // randomness), with these style shares
+    void setUp(Slot &slot, int number, int setup, double mirrorShare, double styleShare);
     void maybeCatchUp(Slot &slot, float value);
     // a gifted tech path's step (sideGiftTurns): the gift once its turn
     // comes, then the path's next research if affordable, played; whether it

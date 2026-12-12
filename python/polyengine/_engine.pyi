@@ -1273,6 +1273,24 @@ class SelfPlayConfig:
     def style_strategy_weight(self, arg: float, /) -> None: ...
 
     @property
+    def pair_style_games(self) -> bool:
+        """
+        one-sided style games in pairs, the style on each seat once (other games unpaired)
+        """
+
+    @pair_style_games.setter
+    def pair_style_games(self, arg: bool, /) -> None: ...
+
+    @property
+    def style_weights(self) -> list[float]:
+        """
+        one-sided games' style weights (the opponent pool's draw): per unit type, then per strategy; empty for the usual draw
+        """
+
+    @style_weights.setter
+    def style_weights(self, arg: Sequence[float], /) -> None: ...
+
+    @property
     def army_spending(self) -> list[float]:
         """
         per unit type, what recent armies spent training it: style games' units are drawn by 1 - its share
@@ -1781,6 +1799,11 @@ class SelfPlaySession:
     def set_fog_share(self, share: float) -> None:
         """The share of games started from now on that have fog."""
 
+    def set_style_draw(self, share: float, weights: Sequence[float]) -> None:
+        """
+        The share of one-sided style games started from now on, and their styles' weights: per unit type, then per strategy (SelfPlayConfig.style_weights).
+        """
+
     def set_army_spending(self, spending: Sequence[float]) -> None:
         """
         What style games started from now on draw from (SelfPlayConfig.army_spending).
@@ -1919,7 +1942,7 @@ def play_random_games(games: int, tribes: Sequence[Tribe], type: MapType = MapTy
     Plays random games on generated maps. Returns (winner, turns) for each; winner is -1 if the turn limit came first.
     """
 
-ENCODING_VERSION: int = 21
+ENCODING_VERSION: int = 22
 
 RULES_VERSION: int = 88
 
@@ -1934,6 +1957,11 @@ ON_MAP_PLANE: int = 0
 def record_start(game: Game, map: MapData) -> GameRecord:
     """
     A record of a game about to be played from `game`'s start on `map` (a mirrored game, whose map our generator can't make): moves added with add_move as they're played, then complete_record.
+    """
+
+def style_unit(unit: UnitType) -> bool:
+    """
+    Whether a style can head for the unit: trained, or a boat upgraded from a Raft.
     """
 
 def unit_spending(record: GameRecord, seat: int = -1) -> list[float]:

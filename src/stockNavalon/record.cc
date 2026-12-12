@@ -19,8 +19,73 @@ Game GameRecord::start() const {
                  .incomeBonuses = incomeBonuses, .bannedTechs = bannedTechs, .styles = styles});
 }
 
+namespace {
+// What the strategy styles' value term measures, over a game as it's
+// replayed: per player, the villages it claimed itself, and the peak of the
+// income it built (its income less what each city it captured earned when it
+// took it, while it holds it; a claimed village, levels and buildings count,
+// a conquest doesn't)
+struct StrategyTally {
+    int villages = 0;
+    std::vector<int> claims;
+    std::vector<int> peak;
+    // each city captured from someone: its capturer, and its income then
+    std::map<int, std::pair<int, int>> captured;
+    int taking = -1;
+
+    explicit StrategyTally(const Game &game)
+        : claims(game.players.size(), 0), peak(game.players.size(), 0) {
+        for (const Tile &tile : game.tiles) {
+            villages += tile.building == ImprovementTypes::VILLAGE;
+        }
+    }
+    int built(const Game &game, int player) const {
+        int income = game.income(player);
+        for (const auto &[city, taken] : captured) {
+            if (taken.first == player && game.cities[city].owner == player) {
+                income -= taken.second;
+            }
+        }
+        return income;
+    }
+    void sample(const Game &game) {
+        for (int p = 0; p < static_cast<int>(peak.size()); p++) {
+            peak[p] = std::max(peak[p], built(game, p));
+        }
+    }
+    void before(const Game &game, const Command &command) {
+        taking = -1;
+        if (command.type != CommandTypes::CAPTURE || command.from < 0) {
+            return;
+        }
+        if (game.tiles[command.from].building == ImprovementTypes::VILLAGE) {
+            claims[game.currentPlayer]++;
+        } else {
+            taking = game.cityAt(command.from);
+        }
+    }
+    void after(const Game &game, int player) {
+        if (taking >= 0 && game.cities[taking].owner == player) {
+            captured[taking] = {player, game.cityIncome(taking)};
+        }
+    }
+    // a player's progress in a strategy over the game, in [0, 1]
+    double progress(int player, StyleKinds::StyleKind kind) const {
+        if (kind == StyleKinds::EXPANSION) {
+            return villages ? static_cast<double>(claims[player]) / villages : 0.0;
+        }
+        int total = 0;
+        for (int p : peak) {
+            total += std::max(0, p);
+        }
+        return total ? static_cast<double>(std::max(0, peak[player])) / total : 0.0;
+    }
+};
+} // namespace
+
 void completeRecord(GameRecord &r) {
     Game game = r.start();
+    StrategyTally tally(game);
     const int players = static_cast<int>(game.players.size());
     auto slot = [&](int turn, int player) {
         return static_cast<std::size_t>(turn) * players + player;
@@ -40,6 +105,7 @@ void completeRecord(GameRecord &r) {
             r.turnIncome.resize(r.turnStars.size(), -1);
             r.turnStars[slot(turn, mover)] = game.players[mover].stars;
             r.turnIncome[slot(turn, mover)] = game.income(mover);
+            tally.sample(game);
         }
         float value = r.moves[i].rootValue;
         if (!std::isnan(value)) {
@@ -49,8 +115,12 @@ void completeRecord(GameRecord &r) {
             valueSums[slot(turn, mover)] += value;
             valueCounts[slot(turn, mover)]++;
         }
+        tally.before(game, r.moves[i].command);
+        const int player = game.currentPlayer;
         r.apply(game, i);
+        tally.after(game, player);
     }
+    tally.sample(game);
     r.winner = game.winner;
     r.turns = game.turn;
     // a cut-off game's values: each seat's last estimate, if any
@@ -70,17 +140,16 @@ void completeRecord(GameRecord &r) {
             r.finalCities[city.owner]++;
         }
     }
-    // each strategy-styled seat's progress in its strategy, for the value
-    // target's style term
+    // each strategy-styled seat's progress in its strategy over the game,
+    // for the value target's style term (StrategyTally)
     r.finalStyleProgress.clear();
     if (std::any_of(r.styles.begin(), r.styles.end(),
                     [](const PlayerStyle &s) { return s.kind != StyleKinds::UNIT; })) {
         for (int p = 0; p < players; p++) {
             const PlayerStyle style = game.style(p);
             r.finalStyleProgress.push_back(
-                style.kind != StyleKinds::UNIT
-                    ? static_cast<float>(strategyProgress(game, p, style.kind))
-                    : std::nanf(""));
+                style.kind != StyleKinds::UNIT ? static_cast<float>(tally.progress(p, style.kind))
+                                               : std::nanf(""));
         }
     }
     // for the side targets: who owns each tile now, and each player's latest

@@ -554,7 +554,7 @@ def test_crazy_is_a_pool_opponent_whose_games_train(tmp_path):
         "--dir", str(tmp_path), "--device", "cpu", "--channels", "16", "--blocks", "1",
         "--inference-dtype", "float32", "--simulations", "4", "--max-turns", "4",
         "--pool-share", "1", "--pool-crazy", "handicap", "fair", "--pool-crazy-parallel", "2",
-        "--turn-search", "off", "--self-play", "best"])
+        "--no-pool-styles", "--turn-search", "off", "--self-play", "best"])
     enc = pe.Encoding()
     torch.save({"model": sn.Network(enc, channels=16, blocks=1).state_dict(), "steps": 1},
                tmp_path / "best.pt")
@@ -1047,7 +1047,7 @@ def test_self_play_runs_in_a_worker_and_its_games_reach_the_buffer(tmp_path, pro
         "--dir", str(tmp_path), "--device", "cpu", "--channels", "16", "--blocks", "1",
         "--inference-dtype", "float32", "--parallel", "2", "--simulations", "4",
         "--quick-simulations", "2", "--max-turns", "3", "--pool-share", "0",
-        "--handicap-share", "0", "--style-mirror-share", "0", "--style-share", "0", "--holdout-every", "2", "--session-threads", "1",
+        "--handicap-share", "0", "--style-mirror-share", "0", "--no-pool-styles", "--holdout-every", "2", "--session-threads", "1",
         "--turn-search", "off", "--self-play", "best",
         "--self-play-process" if process else "--no-self-play-process"])
     enc = pe.Encoding()
@@ -1218,3 +1218,57 @@ def test_the_schedules_go_by_the_networks_own_training_step(tmp_path):
     over = parser().parse_args(["--dir", str(tmp_path), "--start-step", "0"])
     fog, finished = starting_fog(over, {"fog_schedule": ramped, "steps": 320_000}, 0, False)
     assert fog.start_step is None and not finished
+
+
+def test_style_entries_are_the_styleable_units_and_strategies():
+    from stocknavalon.worker import style_entries
+    names = dict(style_entries())
+    for name in ("rider style", "knight style", "rammer style", "expansion style", "economy style"):
+        assert name in names
+    # no style heads for a unit that can't be trained or upgraded to
+    for name in ("giant style", "raft style", "dagger style"):
+        assert name not in names
+    # each in its own place of the style draw's weights
+    assert len(set(names.values())) == len(names)
+    assert max(names.values()) < len(pe.UnitType) + 2
+
+
+def test_the_pool_plays_its_style_entries_as_one_sided_style_games(tmp_path):
+    # no earlier networks and no Crazy: every pool game is a style entry's,
+    # played by the self-play sessions, its result the unstyled side's
+    import threading
+    import time
+    from stocknavalon.run import SelfPlayThread, parser
+    args = parser().parse_args([
+        "--dir", str(tmp_path), "--device", "cpu", "--channels", "16", "--blocks", "1",
+        "--inference-dtype", "float32", "--parallel", "2", "--simulations", "4",
+        "--quick-simulations", "2", "--max-turns", "3", "--pool-share", "1",
+        "--pool-crazy", "none", "--handicap-share", "0", "--style-mirror-share", "0",
+        "--holdout-every", "0", "--session-threads", "1", "--turn-search", "off",
+        "--self-play", "best", "--no-self-play-process"])
+    enc = pe.Encoding()
+    net = sn.Network(enc, channels=16, blocks=1)
+    torch.save({"model": net.state_dict(), "steps": 7}, tmp_path / "best.pt")
+    buffer = pe.ReplayBuffer(100_000)
+    player = SelfPlayThread(args, buffer, str(tmp_path / "records.txt"), threading.Lock(),
+                            seed=1, holdout=pe.ReplayBuffer(1000),
+                            holdout_path=str(tmp_path / "holdout.txt"), recent=[], best_steps=7)
+    player.start()
+    player.fog_share = 0.0
+    deadline = time.time() + 120
+    pool = None
+    while time.time() < deadline:
+        assert player.error is None, player.error
+        pool = player.measure("pool")
+        if buffer.game_count >= 4 and pool and pool.get("hardest"):
+            break
+        time.sleep(0.2)
+    player.stop.set()
+    player.join(timeout=60)
+    assert player.error is None, player.error
+    assert pool and pool["games"] >= 1
+    assert pool["hardest"]["name"].endswith(" style")
+    # (the sessions' first games start before the pool's share is set)
+    records = pe.load_records(str(tmp_path / "records.txt"))
+    styled = [sum(s is not None for s in r.styles) for r in records]
+    assert styled.count(1) >= len(records) / 2 and 2 not in styled

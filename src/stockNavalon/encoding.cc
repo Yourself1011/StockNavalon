@@ -44,7 +44,7 @@ struct Layout {
     int reach() const { return shore() + 2; }
     // on the player's units: the damage every visible enemy that can reach it
     // could deal next turn, over its HP, capped at 1 (it dies if they all
-    // attack it)
+    // attack it); a converter's counts twice the unit's HP (damageAt)
     int lethal() const { return reach() + 2; }
     // AquaCrop, added after the resources above were laid out (last, so
     // networks from before load with zero weights for it)
@@ -207,10 +207,19 @@ void markInRange(int size, const std::vector<int> &origins, int range,
 double damageAt(const Game &game, const PlayerView &view,
                 const PlayerView::UnitView &enemy, int tile) {
     const UnitData &data = unitInfo(enemy.type);
-    if (data.attack == 0) {
-        return 0; // conversion
-    }
     const PlayerView::TileView &t = view.tiles[tile];
+    if (data.abilities.test(Abilities::CONVERT)) {
+        // a conversion takes the whole unit and gives it to the enemy: twice
+        // its HP, so lethal and the worst threat there (a Warrior's, where
+        // none of the player's stands, as below)
+        const int hp = t.unit >= 0 && view.units[t.unit].owner == view.player
+                           ? view.units[t.unit].hp
+                           : unitInfo(UnitTypes::WARRIOR).maxHp;
+        return 2 * hp / 10.0;
+    }
+    if (data.attack == 0) {
+        return 0;
+    }
     if (t.unit >= 0 && view.units[t.unit].owner == view.player) {
         // both units are visible to the viewer, so this reads nothing hidden
         const Unit *attacker = game.unitAt(enemy.tile);
@@ -440,7 +449,8 @@ void encodeState(const Game &game, int player, const EncodingConfig &config,
             continue;
         }
         at(layout.threat(), t) = enemyAttackers[t] / 4.0f;
-        at(layout.threat() + 1, t) = static_cast<float>(enemyDamage[t] / 15.0);
+        // capped, as a conversion (twice a unit's HP) would go far past any hit
+        at(layout.threat() + 1, t) = static_cast<float>(std::min(1.0, enemyDamage[t] / 15.0));
         at(layout.threat() + 2, t) = ownAttackers[t] / 4.0f;
     }
     // how close each of the player's units is to dying next turn

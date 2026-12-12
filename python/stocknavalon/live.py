@@ -8,7 +8,9 @@ nature's) are passed back to the app.
     python -m stocknavalon.live runs/followlatest
 
 Start it before or after the app; while it isn't connected the app's own AI
-plays. Ctrl-C hands the seats back to the app's AI. With --eval, each side's
+plays. Each game followed is saved as a record (--save, game/played by
+default; '' not to), rewritten at each turn and when it ends, so a position
+can be replayed and searched again. Ctrl-C hands the seats back to the app's AI. With --eval, each side's
 evaluation is shown under the log, written over itself (Watcher): yours from
 a short search on what you can see, refined step by step on your turns (not
 during the AI's), and the AI's from its own last search.
@@ -115,9 +117,11 @@ class Session:
     copy and on our engine, in lockstep (random outcomes fixed from the copy,
     the two compared before each command as in the mirror)."""
 
-    def __init__(self, initial: dict, oracle: str, build: str, log=print):
+    def __init__(self, initial: dict, oracle: str, build: str, log=print, save: str = ""):
         self.initial = initial["state"]
         self.log = log
+        # where the game's record goes ("" for nowhere), once it's started
+        self.save_dir, self.save_path, self.saved_turn = save, None, -1
         self.real = mirror.LoadedGame(oracle, build, initial["version"], initial["state"])
         self.oracle, self.build = oracle, build
         # commands already in the starting state aren't replayed
@@ -137,6 +141,25 @@ class Session:
                                   size=state["Settings"]["MapSize"], history=6, save=None)
         self.lockstep = mirror.Lockstep(args, state["Seed"], tribes, real=self.real)
         self.log(f"following a {args.type} game, {' against '.join(tribes)}")
+        if self.save_dir:
+            self.lockstep.start_record()
+            self.save_path = os.path.join(
+                self.save_dir, time.strftime("%Y%m%d-%H%M%S") + f"-{state['Seed']}.txt")
+
+    def save(self):
+        """The game so far, as a record (Lockstep.record, completed), over the
+        last save."""
+        record = self.lockstep.record if self.lockstep is not None else None
+        if self.save_path is None or record is None or not record.commands:
+            return
+        try:
+            pe.complete_record(record)
+            os.makedirs(self.save_dir, exist_ok=True)
+            pe.save_records([record], self.save_path, append=False)
+            self.saved_turn = self.game.turn
+        except Exception as e:
+            # saving is a nicety: the game goes on
+            self.log(f"couldn't save the game: {e!r}")
 
     @property
     def game(self) -> pe.Game:
@@ -179,6 +202,9 @@ class Session:
                 continue
             ours = mirror.to_command(command, self.game, self.lockstep.seat_of)
             self.lockstep.play(self.game, ("run", c["hex"]), command, ours)
+        # kept up to date a turn at a time, and once it's over
+        if self.lockstep is not None and (self.game.turn != self.saved_turn or self.over):
+            self.save()
 
 
 def same_command(a: dict, b: dict) -> bool:
@@ -191,8 +217,9 @@ class Player:
     a Watcher, shows the evaluations."""
 
     def __init__(self, app: App, pick, seats: set[str] | None, oracle: str, build: str, log=print,
-                 watcher: Watcher | None = None):
+                 watcher: Watcher | None = None, save: str = ""):
         self.app, self.pick, self.seats = app, pick, seats
+        self.save = save
         self.oracle, self.build, self.log = oracle, build, log
         self.watcher = watcher
         self.session: Session | None = None
@@ -224,9 +251,8 @@ class Player:
         try:
             initial = event.get("initial")
             if initial is not None and (self.session is None or initial["state"] != self.session.initial):
-                if self.session is not None:
-                    self.session.real.close()
-                self.session = Session(initial, self.oracle, self.build, self.log)
+                self.close_session()
+                self.session = Session(initial, self.oracle, self.build, self.log, self.save)
                 self.given_up = False
                 self.ai_values.clear()
             if self.session is None or self.given_up:
@@ -243,12 +269,18 @@ class Player:
         if self.watcher is not None:
             self.watcher.moved()
 
+    def close_session(self):
+        """The game followed so far: saved, and its copy closed."""
+        if self.session is not None:
+            self.session.save()
+            self.session.real.close()
+            self.session = None
+
     def catch_up(self):
         initial = self.app.ask("initial")
         if self.session is None or initial["state"] != self.session.initial:
-            if self.session is not None:
-                self.session.real.close()
-            self.session = Session(initial, self.oracle, self.build, self.log)
+            self.close_session()
+            self.session = Session(initial, self.oracle, self.build, self.log, self.save)
             self.given_up = False
             app = self.app.ask("version")["version"]
             if app != self.session.real.version:
@@ -509,6 +541,8 @@ def main():
     parser.add_argument("--network-beliefs", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--blocks", type=int, default=6)
+    parser.add_argument("--save", default=os.path.join("game", "played"),
+                        help="where each game followed is saved, a file a game ('' not to)")
     parser.add_argument("--eval", action="store_true",
                         help="show each side's evaluation under the log, updated on your turns")
     parser.add_argument("--eval-steps", type=int, nargs="+", default=[32, 64, 128, 256, 512],
@@ -534,12 +568,16 @@ def main():
     while True:
         app = App(args.socket)
         display.log("connected: the app's AI seats are stockNavalon's")
+        player = Player(app, pick, seats, args.oracle, args.build, log=display.log,
+                        watcher=watcher, save=args.save)
         try:
-            Player(app, pick, seats, args.oracle, args.build, log=display.log,
-                   watcher=watcher).run()
+            player.run()
         except ConnectionError:
             pass
         finally:
+            # the game followed, saved as it stands (on Ctrl-C too)
+            if player.session is not None:
+                player.session.save()
             app.close()
         print("the app went away; waiting for it again", flush=True)
 

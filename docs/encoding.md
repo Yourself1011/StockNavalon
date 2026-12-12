@@ -16,7 +16,7 @@ constexpr int ENCODING_VERSION = 17;
 - **Versioning:** `ENCODING_VERSION` goes up whenever the meaning of any plane, slot or target changes. Game records hold commands, so they always encode with the current version. New inputs go last, so older networks still load (`load_weights` in `model.py`: zero weights for new inputs, fresh weights for new or reshaped heads in `NEWER_HEADS`; dropped global inputs, by the saved width, in `DROPPED_GLOBALS`). What each version added:
   - 2: opponents' tribes hidden until met; starting scores. 3: climate planes, possible tribes, climates seen. 4: opening changes, capital position. 5: the `unexplored` belief head.
   - 6: map type. 7: stars and income side targets. 8: short-term value side targets. 9: shore planes. 10: reach planes, city-danger globals. 11: lethal plane, doomed-defender globals. 12: turns-left side target.
-  - 13: head start. 14: capital income bonus. 15: reach and danger follow the current movement rules (no layout change). 16: the AquaCrop plane and AquaCrop in the `unexplored` head. 17: the lighthouse finder plane. 18: banned techs. 19: gifted techs. 20: both dropped (0 in every ordinary game, so older networks load without their columns), styles added. 21: strategy styles.
+  - 13: head start. 14: capital income bonus. 15: reach and danger follow the current movement rules (no layout change). 16: the AquaCrop plane and AquaCrop in the `unexplored` head. 17: the lighthouse finder plane. 18: banned techs. 19: gifted techs. 20: both dropped (0 in every ordinary game, so older networks load without their columns), styles added. 21: strategy styles. 22: a converter's threat counts twice the unit's HP (lethal, enemy damage; no layout change).
 
 ## 2. Conventions
 
@@ -82,7 +82,7 @@ Computed from the view alone, on explored tiles. Enemy reach assumes the worst c
 | Planes | Count | Value |
 | --- | --- | --- |
 | enemy attackers | 1 | how many visible enemy units could attack this tile on their next turn (move, then attack), ÷ 4 |
-| enemy damage | 1 | the most damage any one of them could deal there next turn: to the player's unit on the tile, or else to a full-HP Warrior without defence bonus. In HP, ÷ 15. |
+| enemy damage | 1 | the most damage any one of them could deal there next turn: to the player's unit on the tile, or else to a full-HP Warrior without defence bonus. In HP, ÷ 15, capped at 1. A converter (mind bender) counts twice the unit's HP: the unit is lost and the enemy gains it. |
 | own attackers | 1 | how many of the player's units can attack this tile this turn, with the moves and attacks they have left (Dash included), ÷ 4 |
 
 ### Shore (2 planes)
@@ -107,7 +107,7 @@ A city is captured by a unit that starts its turn on it, so an empty city an ene
 
 | Planes | Count | Value |
 | --- | --- | --- |
-| lethal | 1 | on each of the player's units: the total damage every visible enemy that could hit it next turn would deal (each as the threats' damage, against this unit on this tile), over its HP, capped at 1. At 1 it dies if they all attack it: the worst case, ignoring retaliation and order. |
+| lethal | 1 | on each of the player's units: the total damage every visible enemy that could hit it next turn would deal (each as the threats' damage, against this unit on this tile), over its HP, capped at 1. At 1 it dies if they all attack it: the worst case, ignoring retaliation and order. A unit an enemy converter can reach is at 1 (its threat twice the unit's HP). |
 
 ### AquaCrop (1 plane)
 

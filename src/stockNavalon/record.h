@@ -96,9 +96,12 @@ struct GameRecord {
     std::vector<TechSet> bannedTechs;
     // each seat's style (GameSettings::styles); empty for none
     std::vector<PlayerStyle> styles;
-    // a game with a strategy style: each seat's progress in its strategy at
-    // the end (strategyProgress), NaN for a seat without one; for the value
-    // target's style term (ValueTarget::styleWeight). Empty otherwise.
+    // a game with a strategy style: each seat's progress in its strategy
+    // over the game, NaN for a seat without one; for the value target's
+    // style term (ValueTarget::styleWeight). Expansion: the share of the
+    // map's villages it claimed itself. Economy: its share of the players'
+    // peak built income (its income less what each city it captured earned
+    // when taken, while held). Empty otherwise.
     std::vector<float> finalStyleProgress;
     // a catch-up game, whether or not the boost was ever given: its value
     // targets only count from the boost on (valueCounts)

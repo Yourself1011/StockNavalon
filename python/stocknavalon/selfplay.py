@@ -209,6 +209,12 @@ class SelfPlay:
         for session in self.sessions:
             session.set_fog_share(share)
 
+    def set_style_draw(self, share: float, weights: list[float]):
+        """The share of one-sided style games started from now on, and their
+        styles' weights (the opponent pool's draw: SelfPlayConfig.style_weights)."""
+        for session in self.sessions:
+            session.set_style_draw(share, weights)
+
     def set_army_spending(self, spending: list[float]):
         """What style games started from now on draw from (per unit type, the
         recent armies' spending on it: SelfPlayConfig.army_spending)."""

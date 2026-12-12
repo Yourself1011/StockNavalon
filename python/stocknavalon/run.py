@@ -635,8 +635,11 @@ def parser() -> argparse.ArgumentParser:
         "so it learns to play, and play against, what it neglects; public, and "
         "kept out of the held-out games and the self-play measures",
     )
-    p.add_argument("--style-share", type=float, default=0.05,
-                   help="share of self-play games with one side, at random, styled the same way")
+    p.add_argument("--pool-styles", action=argparse.BooleanOptionalAction, default=True,
+                   help="style entries in the opponent pool: the current network playing each "
+                   "style, in one-sided style games (both sides train), drawn by "
+                   "--pool-weighting with the networks and Crazy, so the styles that beat it "
+                   "come up most")
     p.add_argument("--style-strength", type=float, default=0.3,
                    help="a style game's strength (SearchConfig::styleStrength)")
     p.add_argument("--style-value-weight", type=float, default=0.3,
@@ -700,11 +703,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--pool-share",
         type=float,
-        default=0.2,
-        help="share of self-play games against an earlier best "
-        "network (the opponent pool) instead of the current one, "
-        "so the bot keeps beating strategies it has moved past; "
-        "only the current network's moves train",
+        default=0.35,
+        help="share of self-play games against the opponent pool instead of "
+        "the current network: earlier best networks (only the current "
+        "network's moves train), Crazy (--pool-crazy) and the style entries "
+        "(--pool-styles), split by --pool-weighting, so the bot keeps beating "
+        "strategies it has moved past and meets the ones that beat it",
     )
     p.add_argument(
         "--pool-size",

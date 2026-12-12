@@ -363,6 +363,119 @@ TEST_CASE("style games: both seats or one styled toward a unit the armies neglec
     CHECK(unitSpending(trained, 1)[UnitTypes::RAMMER] == unitInfo(UnitTypes::RAMMER).cost);
 }
 
+TEST_CASE("one-sided style games follow the pool's weights; mirrors keep theirs") {
+    SelfPlayConfig config;
+    config.search.simulations = 8;
+    config.quickSimulations = 4;
+    config.maxTurns = 1;
+    config.styleShare = 1.0;
+    // only riders weigh anything
+    config.styleWeights.assign(UnitTypes::UNIT_TYPE_SIZE + StyleKinds::STYLE_KIND_SIZE - 1, 0.0);
+    config.styleWeights[UnitTypes::RIDER] = 1.0;
+    for (const GameRecord &r : playSession(config, 16, 43)) {
+        REQUIRE(r.styles.size() == 2);
+        CHECK((r.styles[0].any() != r.styles[1].any()));
+        for (const PlayerStyle &s : r.styles) {
+            if (s.any()) {
+                CHECK(s.unit == UnitTypes::RIDER);
+            }
+        }
+    }
+    // a mirror draws as before, whatever the pool's weights
+    config.styleShare = 0;
+    config.styleMirrorShare = 1.0;
+    std::set<int> units;
+    for (const GameRecord &r : playSession(config, 16, 47)) {
+        REQUIRE(r.styles.size() == 2);
+        CHECK(r.styles[0] == r.styles[1]);
+        units.insert(r.styles[0].unit);
+    }
+    CHECK(units.size() > 1);
+}
+
+TEST_CASE("one-sided style games come in pairs, the style on each seat once; other games don't") {
+    SelfPlayConfig config;
+    config.search.simulations = 8;
+    config.quickSimulations = 4;
+    config.maxTurns = 1;
+    config.styleShare = 0.5;
+    config.styleMirrorShare = 0.2;
+    config.pairStyleGames = true;
+    std::map<std::uint64_t, std::vector<GameRecord>> bySetup;
+    for (GameRecord &r : playSession(config, 48, 53)) {
+        bySetup[r.gameSeed].push_back(std::move(r));
+    }
+    int pairs = 0, mirrors = 0, plain = 0;
+    for (const auto &[seed, games] : bySetup) {
+        const auto styled = [](const GameRecord &r) {
+            return std::count_if(r.styles.begin(), r.styles.end(),
+                                 [](const PlayerStyle &s) { return s.any(); });
+        };
+        if (styled(games[0]) == 1) {
+            // both games of the pair, the same map, the style swapped
+            REQUIRE(games.size() == 2);
+            CHECK(games[0].map.seed == games[1].map.seed);
+            CHECK(games[0].map.tribes == games[1].map.tribes);
+            CHECK(games[0].styles[0] == games[1].styles[1]);
+            CHECK(games[0].styles[1] == games[1].styles[0]);
+            pairs++;
+        } else {
+            // anything else is a game of its own
+            CHECK(games.size() == 1);
+            mirrors += styled(games[0]) == 2;
+            plain += styled(games[0]) == 0;
+        }
+    }
+    CHECK(pairs >= 6);
+    CHECK(mirrors >= 1);
+    CHECK(plain >= 1);
+}
+
+TEST_CASE("strategy progress over a game: villages claimed, the peak of the income built") {
+    SelfPlayConfig config;
+    config.search.simulations = 8;
+    config.quickSimulations = 4;
+    config.maxTurns = 10;
+    config.styleMirrorShare = 1.0;
+    config.styleStrategyWeight = 1000;  // strategies, nearly always
+    int expansion = 0, economy = 0;
+    for (const GameRecord &r : playSession(config, 16, 59)) {
+        if (r.finalStyleProgress.size() != 2 || r.styles[0].kind == StyleKinds::UNIT) {
+            continue;
+        }
+        if (r.styles[0].kind == StyleKinds::EXPANSION) {
+            // each seat's villages captured, over the map's at the start
+            Game game = r.start();
+            int villages = 0;
+            for (const Tile &tile : game.tiles) {
+                villages += tile.building == ImprovementTypes::VILLAGE;
+            }
+            std::array<int, 2> claimed{};
+            for (std::size_t i = 0; i < r.moves.size(); i++) {
+                const Command &c = r.moves[i].command;
+                if (c.type == CommandTypes::CAPTURE &&
+                    game.tiles[c.from].building == ImprovementTypes::VILLAGE) {
+                    claimed[game.currentPlayer]++;
+                }
+                r.apply(game, i);
+            }
+            for (int seat = 0; seat < 2; seat++) {
+                // (a map without villages: none to claim)
+                CHECK(r.finalStyleProgress[seat] ==
+                      doctest::Approx(villages ? static_cast<double>(claimed[seat]) / villages : 0.0));
+            }
+            expansion++;
+        } else {
+            // shares of the two peaks
+            CHECK(r.finalStyleProgress[0] + r.finalStyleProgress[1] == doctest::Approx(1.0));
+            CHECK((r.finalStyleProgress[0] > 0 && r.finalStyleProgress[1] > 0));
+            economy++;
+        }
+    }
+    CHECK(expansion >= 2);
+    CHECK(economy >= 2);
+}
+
 TEST_CASE("a match side's style follows it to its seat") {
     SelfPlayConfig config;
     config.search.simulations = 8;

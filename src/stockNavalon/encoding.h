@@ -24,7 +24,7 @@ struct EncodingConfig {
     bool operator==(const EncodingConfig &) const = default;
 };
 
-constexpr int ENCODING_VERSION = 21;
+constexpr int ENCODING_VERSION = 22;
 // the plane that's 1 on the map's real tiles and 0 on the padding up to
 // mapSize (the network pools over the real tiles alone)
 constexpr int ON_MAP_PLANE = 0;

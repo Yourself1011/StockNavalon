@@ -50,6 +50,32 @@ RECENT_GAMES = 512
 ACTIVITY_GAMES = 128
 # the latest results kept against each pool network, for prioritized draws
 POOL_RESULTS = 50
+# the least weight a pool entry is drawn with, whatever its win rate: one it
+# no longer struggles with still comes up now and then, so it isn't forgotten
+POOL_FLOOR = 0.05
+
+
+def style_entries() -> list[tuple[str, int]]:
+    """The opponent pool's style entries (the current network playing a
+    style, in one-sided style games): each one's name, and its place in the
+    style draw's weights (SelfPlayConfig.style_weights: per unit type, then
+    per strategy)."""
+    units = [(f"{u.name.lower()} style", int(u)) for u in pe.UnitType.__members__.values()
+             if pe.style_unit(u)]
+    kinds = [(f"{k.name.lower()} style", len(pe.UnitType) + int(k) - 1)
+             for k in (pe.StyleKind.EXPANSION, pe.StyleKind.ECONOMY)]
+    return units + kinds
+
+
+def style_entry(game: pe.GameRecord) -> tuple[str, int] | None:
+    """A one-sided style game's entry name and the unstyled (current) seat;
+    None for any other game."""
+    styled = [(seat, s) for seat, s in enumerate(game.styles) if s]
+    if len(styled) != 1:
+        return None
+    seat, (kind, unit, _) = styled[0]
+    name = (unit.name if kind == pe.StyleKind.UNIT else kind.name).lower()
+    return f"{name} style", 1 - seat
 
 
 # what self-play plays with --self-play latest: the training network's average
@@ -83,7 +109,10 @@ def self_play_settings(args: argparse.Namespace, fog_share: float) -> pe.SelfPla
         threads=args.session_threads,
         handicap_share=args.handicap_share,
         style_mirror_share=getattr(args, "style_mirror_share", 0.0),
-        style_share=getattr(args, "style_share", 0.0),
+        # one-sided style games are the opponent pool's (Worker._style_draw),
+        # in pairs for steadier win rates
+        style_share=0.0,
+        pair_style_games=args.pool_share > 0 and getattr(args, "pool_styles", False),
         style_strength=getattr(args, "style_strength", 0.3),
         style_strategy_weight=getattr(args, "style_strategy_weight", 1.0),
         handicap_stars=args.handicap_stars,
@@ -166,7 +195,12 @@ class Worker:
         # opponent-pool games: how the current network did in each (1 won,
         # 0 lost, 0.5 neither), and the games played of each kind
         self._pool = collections.deque(maxlen=RECENT_GAMES)
-        self._played = {"self": 0, "pool": 0}
+        # (pool: every game against the pool, network: those against its
+        # networks)
+        self._played = {"self": 0, "pool": 0, "network": 0}
+        # the style entries, if they're in the pool
+        self._styles = (style_entries() if args.pool_share > 0 and getattr(args, "pool_styles", False)
+                        else [])
         # pool networks, loaded once each, by snapshot path
         self._opponents: dict[str, Network] = {}
         # the current network's latest results against each pool network, by
@@ -197,15 +231,45 @@ class Worker:
         return (sum(results) + 1) / (len(results) + 2)
 
     def _pool_weights(self, paths: list[str]) -> np.ndarray:
-        """How likely each pool network is to be drawn: uniform, or with
+        """How likely each pool entry is to be drawn: uniform, or with
         prioritized fictitious self-play (AlphaStar) by how often it beats the
-        current network, (1 - win rate)^2, so practice goes where the current
-        network is weakest."""
+        current network, (1 - win rate)^2 (at least POOL_FLOOR), so practice
+        goes where the current network is weakest."""
+        if not paths:
+            return np.zeros(0)
         if self.args.pool_weighting == "uniform":
             weights = np.ones(len(paths))
         else:
-            weights = np.array([(1 - self._win_rate(p)) ** 2 for p in paths])
+            weights = np.array([max(POOL_FLOOR, (1 - self._win_rate(p)) ** 2) for p in paths])
         return weights / weights.sum()
+
+    def pool_split(self) -> dict:
+        """The whole pool, its networks, the Crazy entries and the style
+        entries drawn together: each kind's share of its weights (what share
+        of pool games it gets), and the style entries' own weights, in the
+        style draw's layout."""
+        paths = pool_snapshots(self.args.dir, self.args.pool_size, self.best_steps)
+        crazy_names = self.crazy.entries if self.crazy is not None else []
+        styles = [name for name, _ in self._styles]
+        weights = self._pool_weights(paths + crazy_names + styles)
+        n, c = len(paths), len(crazy_names)
+        style_weights = [0.0] * (len(pe.UnitType) + 2)
+        for (name, k), w in zip(self._styles, weights[n + c:]):
+            style_weights[k] = float(w)
+        return {"network": float(weights[:n].sum()), "crazy": float(weights[n:n + c].sum()),
+                "style": float(weights[n + c:].sum()), "style_weights": style_weights}
+
+    def _style_draw(self, runner: SelfPlay):
+        """The self-play sessions' one-sided style games: their share, so the
+        style entries get their share of the pool's games, and which styles."""
+        if not self._styles:
+            return
+        split = self.pool_split()
+        share = self.args.pool_share
+        # pool games against networks and Crazy are played elsewhere: the
+        # sessions play the rest, of which these are a part
+        rest = max(1e-9, 1 - share * (split["network"] + split["crazy"]))
+        runner.set_style_draw(min(1.0, share * split["style"] / rest), split["style_weights"])
 
     def _drawer(self):
         """A function drawing a pool network to play (`--pool-weighting`),
@@ -251,9 +315,9 @@ class Worker:
             rates = {path: self._win_rate(path) for path in self._against}
             if rates:
                 path = min(rates, key=rates.get)
-                crazy = path in CRAZY_ENTRIES.values()
-                pool["hardest"] = {"steps": None if crazy else snapshot_steps(path),
-                                   "name": path if crazy else None,
+                named = path in CRAZY_ENTRIES.values() or path.endswith(" style")
+                pool["hardest"] = {"steps": None if named else snapshot_steps(path),
+                                   "name": path if named else None,
                                    "current_won": round(rates[path], 3)}
             out["pool"] = pool
         if self.crazy is not None:
@@ -273,11 +337,14 @@ class Worker:
     def _play_pool(self, runner: PoolPlay, outbox) -> bool:
         """A few opponent-pool games, if they're due (`pool_share` of all
         games) and the pool has any. Returns whether it played."""
-        share = self.args.pool_share
+        # the networks' part of the pool share, by their share of the pool's
+        # weights (the Crazy and style entries take the rest)
+        share = self.args.pool_share * (self.pool_split()["network"] if self._styles or self.crazy
+                                        else 1.0)
         total = self._played["self"] + self._played["pool"]
         # a share of 1 is every game, the first included (0 games played
         # isn't below 1 x 0)
-        if share <= 0 or (share < 1 and self._played["pool"] >= share * total):
+        if share <= 0 or (share < 1 and self._played["network"] >= share * total):
             return False
         draw = self._drawer()
         if draw is None:
@@ -294,6 +361,7 @@ class Worker:
                 self._against.setdefault(
                     path, collections.deque(maxlen=POOL_RESULTS)).append(result)
         self._played["pool"] += len(games)
+        self._played["network"] += len(games)
         self.games += len(games)
         return True
 
@@ -350,6 +418,7 @@ class Worker:
                 outbox.put(("progress", int(p["evaluated"]) - counted[0]))
                 counted[0] = int(p["evaluated"])
 
+            self._style_draw(runner)
             games, stats = runner.play(self.model, 8, progress=progress, progress_seconds=2.0)
             # one game in `holdout_every` kept out of training; handicap
             # games train, but aren't held out
@@ -394,8 +463,21 @@ class Worker:
                 if leader >= 0:
                     self._handicap.append("nobody" if g.winner < 0 else
                                           "leader" if g.winner == leader else "trailing")
+            # one-sided style games are the style entries' pool games: the
+            # current (unstyled) side's result
+            styled = 0
+            for g in games:
+                entry = style_entry(g) if self._styles else None
+                if entry is None:
+                    continue
+                name, seat = entry
+                result = 0.5 if g.winner < 0 else float(g.winner == seat)
+                self._pool.append(result)
+                self._against.setdefault(name, collections.deque(maxlen=POOL_RESULTS)).append(result)
+                styled += 1
             self.games += len(games)
-            self._played["self"] += len(games)
+            self._played["self"] += len(games) - styled
+            self._played["pool"] += styled
             outbox.put(("measures", self.measures(runner)))
 
 
@@ -466,9 +548,7 @@ class CrazyPool:
         if len(self.running) >= self.worker.args.pool_crazy_parallel:
             return False
         w = self.worker
-        paths = pool_snapshots(w.args.dir, w.args.pool_size, w.best_steps)
-        weights = w._pool_weights(paths + self.entries)
-        share = float(weights[len(paths):].sum())
+        share = w.pool_split()["crazy"]
         pool_games = w._played["pool"] + len(self.running)
         return self.games + len(self.running) <= share * max(1, pool_games)
 

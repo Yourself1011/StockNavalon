@@ -867,6 +867,35 @@ TEST_CASE("lethal: how close the player's units are to dying, and cities held by
     CHECK(e.globals[G - 1] == 0);
 }
 
+TEST_CASE("a converter's threat: a unit it can convert next turn is lethal, the worst threat there") {
+    Game game = makeGame(fieldMap());
+    clearUnits(game);
+    // the player's giant beside an enemy mind bender, another two tiles off
+    addUnit(game, 0, UnitTypes::GIANT, 4, 4);
+    addUnit(game, 0, UnitTypes::GIANT, 8, 4);
+    addUnit(game, 1, UnitTypes::MINDBENDER, 5, 5);
+    EncodingConfig config;
+    const int n = config.mapSize, lethal = planeCount(config) - 3,
+              damage = planeCount(config) - 9;
+    auto at = [&](const Encoded &e, int p, int x, int y) {
+        return e.planes[(p * n + y) * n + x];
+    };
+    Encoded e = encode(game, 0, config);
+    // in range: converted whatever its HP
+    CHECK(at(e, lethal, 4, 4) == 1);
+    // out of range: it can't move and convert in one turn
+    CHECK(at(e, lethal, 8, 4) == 0);
+    // twice the giant's HP: the plane's cap, the worst threat
+    CHECK(at(e, damage, 4, 4) == doctest::Approx(1.0));
+    // with a swordsman in its place, the threat there is a swordsman's hit
+    clearUnits(game);
+    addUnit(game, 0, UnitTypes::GIANT, 4, 4);
+    addUnit(game, 1, UnitTypes::SWORDSMAN, 5, 5);
+    Encoded hit = encode(game, 0, config);
+    CHECK(at(hit, damage, 4, 4) < at(e, damage, 4, 4));
+    CHECK(at(hit, lethal, 4, 4) < 1);
+}
+
 TEST_CASE("the lighthouse plane: found by someone else too, in a mirror match as well") {
     EncodingConfig config;
     const int n = config.mapSize, finders = planeCount(config) - 1;

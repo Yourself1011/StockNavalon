@@ -91,19 +91,8 @@ SelfPlaySession::SelfPlaySession(const SelfPlayConfig &config, int parallel,
 
 SelfPlaySession::~SelfPlaySession() = default;
 
-void SelfPlaySession::startGame(Slot &slot) {
-    slot.search.reset();
-    slot.previous.reset();
-    int index = started++;
-    slot.active = index < total;
-    if (!slot.active) {
-        slot.game.reset();
-        return;
-    }
-    int number = first + index;
-    slot.number = number;
-    // a pair's two games share their setup
-    int setup = config.paired ? number / 2 : number;
+void SelfPlaySession::setUp(Slot &slot, int number, int setup, double mirrorShare,
+                             double styleShare) {
     std::seed_seq sequence{static_cast<std::uint32_t>(seed),
                            static_cast<std::uint32_t>(seed >> 32),
                            static_cast<std::uint32_t>(setup)};
@@ -164,10 +153,10 @@ void SelfPlaySession::startGame(Slot &slot) {
             slot.record.styles[side == slot.record.seatZeroSide ? 0 : 1] = search->style();
         }
     }
-    if (config.styleMirrorShare + config.styleShare > 0) {
+    if (mirrorShare + styleShare > 0) {
         const double draw = std::uniform_real_distribution<double>(0, 1)(slot.rng);
-        const bool mirror = draw < config.styleMirrorShare;
-        if (mirror || draw < config.styleMirrorShare + config.styleShare) {
+        const bool mirror = draw < mirrorShare;
+        if (mirror || draw < mirrorShare + styleShare) {
             double total = 0;
             for (double spent : config.armySpending) {
                 total += std::max(0.0, spent);
@@ -180,14 +169,24 @@ void SelfPlaySession::startGame(Slot &slot) {
             for (int u = 0; u < UnitTypes::UNIT_TYPE_SIZE; u++) {
                 const auto type = static_cast<UnitTypes::UnitType>(u);
                 const bool naval = unitInfo(type).abilities.test(Abilities::WATER);
-                if ((unitInfo(type).trainable || upgradedBoat(type)) &&
-                    !(naval && slot.record.map.type == MapTypes::DRYLANDS)) {
+                if (styleUnit(type) && !(naval && slot.record.map.type == MapTypes::DRYLANDS)) {
                     double spent = u < static_cast<int>(config.armySpending.size())
                                        ? std::max(0.0, config.armySpending[u])
                                        : 0.0;
                     weights[u] = 1 - (total > 0 ? spent / total : 0);
                 } else {
                     weights[u] = 0;
+                }
+            }
+            // a one-sided game's style by the opponent pool's weights, when
+            // given (styleWeights), among those this map allows
+            if (!mirror && config.styleWeights.size() == weights.size()) {
+                std::vector<double> pool(weights.size(), 0.0);
+                for (std::size_t i = 0; i < weights.size(); i++) {
+                    pool[i] = weights[i] > 0 ? std::max(0.0, config.styleWeights[i]) : 0.0;
+                }
+                if (std::accumulate(pool.begin(), pool.end(), 0.0) > 0) {
+                    weights = std::move(pool);
                 }
             }
             const int drawn =
@@ -205,6 +204,39 @@ void SelfPlaySession::startGame(Slot &slot) {
                 slot.record.styles[slot.rng() & 1] = style;
             }
         }
+    }
+}
+
+void SelfPlaySession::startGame(Slot &slot) {
+    slot.search.reset();
+    slot.previous.reset();
+    int index = started++;
+    slot.active = index < total;
+    if (!slot.active) {
+        slot.game.reset();
+        return;
+    }
+    int number = first + index;
+    slot.number = number;
+    // a pair's two games share their setup; with pairStyleGames, a one-sided
+    // style game (an even number's) and the next, which plays its setup with
+    // the style on the other seat. The next otherwise draws its own, with no
+    // one-sided style but mirrors as often overall.
+    if (config.pairStyleGames && !config.paired && number % 2 == 1) {
+        setUp(slot, number, number - 1, config.styleMirrorShare, config.styleShare);
+        const auto styled = std::count_if(slot.record.styles.begin(), slot.record.styles.end(),
+                                          [](const PlayerStyle &st) { return st.any(); });
+        if (styled == 1) {
+            std::reverse(slot.record.styles.begin(), slot.record.styles.end());
+        } else {
+            setUp(slot, number, number,
+                  config.styleShare < 1 ? std::min(1.0, config.styleMirrorShare / (1 - config.styleShare))
+                                        : 0.0,
+                  0.0);
+        }
+    } else {
+        setUp(slot, number, config.paired ? number / 2 : number, config.styleMirrorShare,
+              config.styleShare);
     }
     // the rest of the game's randomness differs between the pair's games:
     // a stream of its own, mixed from the pair's draw and the game's number
@@ -863,6 +895,10 @@ GameRecord playGame(const SelfPlayConfig &config, Evaluator &evaluator,
         session.submit(results);
     }
     return session.takeFinished().at(0);
+}
+
+bool styleUnit(UnitTypes::UnitType unit) {
+    return unitInfo(unit).trainable || upgradedBoat(unit);
 }
 
 std::vector<double> unitSpending(const GameRecord &record, int seat) {

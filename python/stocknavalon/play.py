@@ -19,6 +19,10 @@ it goes (the first difference is shown). Against the network, or a person:
     python -m stocknavalon.play runs/ninth lakes Imperius Bardur --size 11 --bot 0 --crazy 1
     python -m stocknavalon.play runs/ninth lakes Imperius Bardur --size 11 --crazy 1
 
+Each game is saved as a record (--save, game/played by default; '' not
+to), so a position can be looked at again: its file holds one game, replayable
+with pe.load_records (commands only, not the bot's search visits).
+
 The first argument is a run directory (its best network) or a .pt file,
 such as a snapshot in checkpoints/. Everything after it goes to the CLI, apart
 from these options.
@@ -30,6 +34,7 @@ import argparse
 import os
 import random
 import sys
+import time
 
 import torch
 
@@ -97,6 +102,8 @@ def main():
     parser.add_argument("--peace-treaties", action=argparse.BooleanOptionalAction,
                         default=False,
                         help="allow peace treaties (off, as in training)")
+    parser.add_argument("--save", default=os.path.join("game", "played"),
+                        help="where each game's record goes, a file a game ('' not to save)")
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--blocks", type=int, default=6)
     args, rest = parser.parse_known_args()
@@ -120,6 +127,11 @@ def main():
     seats = side_searches(args, side_count(args))
     hooks = {}
     crazy_seat = None
+    # a game against Crazy starts on the real game's map, which can't be made
+    # again: those aren't saved
+    recorder = Recorder(rest) if args.save and args.crazy is None else None
+    if recorder is not None:
+        hooks = dict(before_command=recorder.before_command)
     if args.crazy is not None:
         crazy_seat = start_crazy(args.crazy, rest, args.crazy_save)
         hooks = dict(start=crazy_seat.start, before_command=crazy_seat.before_command,
@@ -136,7 +148,45 @@ def main():
     finally:
         if crazy_seat is not None:
             crazy_seat.close()
+        if recorder is not None:
+            recorder.save(args.save)
     sys.exit(code)
+
+
+class Recorder:
+    """The game the CLI plays, as a record (CLI hooks' before_command): its
+    map made again from the arguments (cli_game), checked against the game's
+    own, and every command as it's played."""
+
+    def __init__(self, rest: list[str]):
+        self.map_type, _, self.size, self.seed = cli_game(rest)
+        self.record = None
+        self.off = self.map_type.upper() not in pe.MapType.__members__
+        if self.off:
+            print("not saving: the game isn't on a generated map", file=sys.stderr)
+
+    def before_command(self, game, command):
+        if self.off:
+            return
+        if self.record is None:
+            game_map = pe.generate_map([p.tribe for p in game.players],
+                                       pe.MapType[self.map_type.upper()], self.size, self.seed)
+            self.record = pe.record_start(game, game_map)
+            start = self.record.start()
+            if any(a.terrain != b.terrain for a, b in zip(start.tiles, game.tiles)):
+                print("not saving: the map made again differs from the game's", file=sys.stderr)
+                self.off, self.record = True, None
+                return
+        self.record.add_move(game, command, None)
+
+    def save(self, folder: str):
+        if self.off or self.record is None or not self.record.commands:
+            return
+        pe.complete_record(self.record)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, time.strftime("%Y%m%d-%H%M%S") + f"-{self.seed}.txt")
+        pe.save_records([self.record], path, append=False)
+        print(f"saved {path} ({len(self.record.commands)} commands)", file=sys.stderr)
 
 
 def cli_game(rest: list[str]) -> tuple[str, list[str], int, int]:
