@@ -473,40 +473,15 @@ TEST_CASE("an upgraded boat's style: the techs, a Port, then the boat") {
                         rammer));
 }
 
-TEST_CASE("strategy styles: the share of the villages owned, the share of income") {
-    Game game = makeGame(fieldMap());
-    clearUnits(game);
-    // two villages, no one's yet; the capitals don't count
-    const int a = game.index(4, 4), b = game.index(6, 6);
-    game.tiles[a].building = ImprovementTypes::VILLAGE;
-    game.tiles[b].building = ImprovementTypes::VILLAGE;
-    CHECK(strategyProgress(game, 0, StyleKinds::EXPANSION) == doctest::Approx(0.0));
-    // a unit standing on one, to take it next turn: half of one
-    addUnit(game, 0, UnitTypes::WARRIOR, 4, 4);
-    CHECK(strategyProgress(game, 0, StyleKinds::EXPANSION) == doctest::Approx(0.25));
-    CHECK(strategyProgress(game, 1, StyleKinds::EXPANSION) == doctest::Approx(0.0));
-    // taken: a whole one of two
-    const Command capture{CommandTypes::CAPTURE, a};
-    const PlayerStyle expansion{.strength = 0.3, .kind = StyleKinds::EXPANSION};
-    CHECK(advancesStyle(game, capture, expansion));
-    CHECK_FALSE(advancesStyle(game, capture, PlayerStyle{.strength = 0.3, .kind = StyleKinds::ECONOMY}));
-    CHECK_FALSE(advancesStyle(game, capture, PlayerStyle{UnitTypes::KNIGHT, 0.3}));
-    const std::vector<Command> legal = game.legalCommands();
-    REQUIRE(std::count(legal.begin(), legal.end(), capture) == 1);
-    game.apply(capture);
-    CHECK(strategyProgress(game, 0, StyleKinds::EXPANSION) == doctest::Approx(0.5));
-    // capturing a city isn't the style's move
-    CHECK_FALSE(advancesStyle(game, capture, expansion));
-    // the economy: each player's share of all income
-    for (int p : {0, 1}) {
-        const double total = game.income(0) + game.income(1);
-        CHECK(strategyProgress(game, p, StyleKinds::ECONOMY) ==
-              doctest::Approx(total ? game.income(p) / total : 0.0));
-    }
-    // a strategy goes by its kind, a unit style as before
-    CHECK(styleProgress(game, 0, expansion) == strategyProgress(game, 0, StyleKinds::EXPANSION));
-    CHECK(styleProgress(game, 0, PlayerStyle{UnitTypes::KNIGHT, 0.3}) ==
-          styleProgress(game, 0, UnitTypes::KNIGHT));
+TEST_CASE("a strategy style doesn't steer the search") {
+    SearchConfig config;
+    config.styleStrength = 0.3;
+    config.styleKind = StyleKinds::EXPANSION;
+    CHECK(config.style().any());
+    CHECK_FALSE(config.styled());
+    config.styleKind = StyleKinds::UNIT;
+    config.styleUnit = UnitTypes::KNIGHT;
+    CHECK(config.styled());
 }
 
 TEST_CASE("a style tips the search toward its unit, and leaves the values pure") {

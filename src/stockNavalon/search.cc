@@ -652,55 +652,6 @@ double styleProgress(const Game &game, int player, UnitTypes::UnitType unit) {
     return (techs + (port ? 1.0 : 0.0) + army) / 3.0;
 }
 
-double strategyProgress(const Game &game, int player, StyleKinds::StyleKind kind) {
-    if (kind == StyleKinds::EXPANSION) {
-        // the villages: those still unclaimed, and the cities founded from
-        // them (no one's capital), whoever holds them now. A unit of theirs
-        // standing on an unclaimed village, to take it next turn, is half of
-        // one; capitals don't count, so taking the opponent's isn't expanding.
-        int sites = 0;
-        double mine = 0;
-        for (const City &c : game.cities) {
-            if (c.capitalOf < 0) {
-                sites++;
-                mine += c.owner == player;
-            }
-        }
-        for (const Tile &tile : game.tiles) {
-            if (tile.building == ImprovementTypes::VILLAGE) {
-                sites++;
-                mine += tile.unit >= 0 && game.units[tile.unit].owner == player ? 0.5 : 0.0;
-            }
-        }
-        return sites ? mine / sites : 0.0;
-    }
-    if (kind == StyleKinds::ECONOMY) {
-        int total = 0;
-        for (int p = 0; p < static_cast<int>(game.players.size()); p++) {
-            total += std::max(0, game.income(p));
-        }
-        return total ? static_cast<double>(std::max(0, game.income(player))) / total : 0.0;
-    }
-    return 0.0;
-}
-
-double styleProgress(const Game &game, int player, const PlayerStyle &style) {
-    return style.kind == StyleKinds::UNIT ? styleProgress(game, player, style.unit)
-                                          : strategyProgress(game, player, style.kind);
-}
-
-bool advancesStyle(const Game &game, const Command &command, const PlayerStyle &style) {
-    switch (style.kind) {
-    case StyleKinds::UNIT:
-        return advancesStyle(command, style.unit);
-    case StyleKinds::EXPANSION:
-        return command.type == CommandTypes::CAPTURE && command.from >= 0 &&
-               game.tiles[command.from].building == ImprovementTypes::VILLAGE;
-    default:
-        return false;
-    }
-}
-
 float BatchedSearch::utilityOf(float value, float scoreLead, float turnsLeft) const {
     return static_cast<float>(value + config.scoreUtility * scoreLead -
                               config.winSooner * value * turnsLeft);
@@ -756,7 +707,7 @@ void BatchedSearch::expand(Tree &tree, int n, const Evaluation &evaluation) {
     if (config.styled()) {
         // the searching player's style, from the node's mover's side
         int searcher = tree.nodes[0].toMove;
-        double nudge = config.styleStrength * styleProgress(node.game, searcher, config.style());
+        double nudge = config.styleStrength * styleProgress(node.game, searcher, config.styleUnit);
         node.utility += static_cast<float>(node.toMove == searcher ? nudge : -nudge);
     }
     node.backedValue = node.value;
@@ -834,12 +785,11 @@ void BatchedSearch::startGumbel(Tree &tree) {
         // seen in the moves searched
         std::size_t place = k;
         for (std::size_t j = k; j < m && place > 1; j++) {
-            if (!advancesStyle(root.game, root.moves[order[j]], config.style())) {
+            if (!advancesStyle(root.moves[order[j]], config.styleUnit)) {
                 continue;
             }
             // the lowest-ranked candidate that isn't one already
-            while (place > 1 &&
-                   advancesStyle(root.game, root.moves[order[place - 1]], config.style())) {
+            while (place > 1 && advancesStyle(root.moves[order[place - 1]], config.styleUnit)) {
                 place--;
             }
             if (place <= 1) {

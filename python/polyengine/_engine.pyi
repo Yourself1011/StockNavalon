@@ -1974,11 +1974,6 @@ def complete_record(record: GameRecord) -> None:
     Fills in a record's outcome and targets by replaying it (completeRecord), as self-play does when a game ends.
     """
 
-def strategy_progress(game: Game, player: int, kind: StyleKind) -> float:
-    """
-    A player's progress in a strategy, in [0, 1]: EXPANSION the share of the map's villages owned (a unit on an unclaimed one counting half; capitals don't count), ECONOMY the share of all income.
-    """
-
 def style_progress(game: Game, player: int, unit: UnitType) -> float:
     """
     A player's progress toward fielding `unit`, in [0, 1]: half the share of the techs on its tech path they own, half the share of their army's worth (unit costs) in it.
