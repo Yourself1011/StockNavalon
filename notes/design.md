@@ -322,3 +322,40 @@ Cost: a hash per new node, a pass over the tiles (121 on 11×11), small next to 
 
 - Self-play with it: a network trained under the old search starts at a small disadvantage under a new one (section 10's lesson). This one changes only how far the same search gets, not what it chooses between, so the gap should be small; if it helps, the next restart trains with it from the start.
 
+
+## 12. Turn search with end-of-turn options
+
+Designed 2026-12-12, built the same day (`SearchConfig::turnEnds`, `--turn-ends`; docs/stockNavalon.md section 3). A change to turn search (section 9, idea 1) so the opponent's reply is searched where it matters, as a new mode beside the current one. **First measurement:** options only come into play at nodes past `commandVisits`, which at self-play's budgets few nodes reach with 8; on the bigger test map, turns ahead per simulation went 1.02 → 1.55 at 300 evaluations with `commandVisits` 2, unchanged with 4 or 8 (and 1.08 → 2.00, 1.60, 1.28 at 3,000 with 2, 4, 8). So it's compared at lower `commandVisits` too.
+
+### Why
+
+- **The giant** (2026-12-11, todo.md "Conversion threat in the inputs"): the bot moved its giant next to a mind bender; at 128 simulations its search ranked three squares beside the mind bender first, all at +0.15 to +0.3. The conversion was the policy's 5th reply (9.7%), so below `commandVisits` it was played as a draw at best, and averaged with the harmless draws.
+- **Lines rarely meet early in a turn.** Below `commandVisits` a node's command is the policy's (likely first, then drawn), so two simulations reach the same end of turn only if every draw on the way agrees (transpositions merge orders, not different moves). A line goes on into the opponent's turn only the second time it reaches an end of turn it already has. Over a game about 30% of simulations play through the opponent's turn (1.30 turns ahead on average); the share should be lowest on a turn's first decisions, the most committal.
+- **The reply is a forecast, not an opponent:** in nodes below `commandVisits` the opponent's moves are the policy's, averaged; only nodes with 8 or more simulations through them choose by PUCT, and deep in the tree few do.
+
+### The design
+
+- **Every non-root node chooses by PUCT among its options: its command children and the known ends of turn below it** (positions where the turn its line is in ends, found by lines through it). Choosing an end of turn goes there directly: the line it was found by is replayed, so the search can come back to a promising turn and go on into the reply without the draws having to find it again.
+- **A node with fewer than `commandVisits` simulations through it, when chosen, samples a new line** from itself to the end of the turn: the policy's commands (likely first, then drawn, as now), each a node evaluated as now. The end it reaches becomes an option at every node on the line, from the turn's first. At `commandVisits` and after, choosing the node goes into it and PUCT chooses among its options; the known ends stay options there.
+- **Results back up as usual,** along the whole path: from the root, through the node an end of turn was chosen at, along the line it was found by, to wherever the simulation ended.
+- **Both sides alike:** the same at the opponent's turn starts and below, so their replies are kept, compared from their side and come back to the strongest; a conversion sampled once keeps being chosen while it's the best reply, and the turn it answers loses value.
+- **The root is unchanged:** Gumbel over its candidate first commands; the scheme applies below each. So the decision and the policy targets (the root's visits) stay as they are.
+
+### Priors of ends of turn
+
+A command child's prior is the policy's, normalized over every legal command at its node. Ends of turn aren't scored by the policy, and the ones known are a sample, so they share their command's prior, leaving room for lines not found yet:
+
+- Below command child c (prior p), with k ends of turn found through it: the ends together get k/`commandVisits` of p, c keeps the rest. A node samples at most `commandVisits` lines before it chooses by PUCT, so the first end found gets an eighth (at 8), not all of p, and by the switch the ends hold the whole of it. Priors still sum to 1 at every node.
+- Among those ends, the share goes by each line's **geometric-mean prior** (the mean of its commands' log priors after c, exponentiated): length-fair, and a line with one surprise keeps most of its share, so a strong unlikely reply gets looked at. Three 10-command lines (ten moves at 0.9; nine at 0.9 and one at 0.1; five of each) share 47 / 37 / 16 by geometric mean, 90 / 10 / 0 by product, 82 / 9 / 9 by minimum.
+- Rejected: an end taking its command's prior (counted once per end found, so exploration grows with the lines found); normalizing over the ends found only (the first takes the whole share); the product (near-greedy on the favourite line, and biased toward short turns); the sum.
+
+### Building and judging it
+
+- A turn-search mode (`SearchConfig`), off by default; per node, the known ends of turn below it with the line each was found by, its first command and its line's mean log prior.
+- `searches.py`: the new mode against the current one at equal evaluations (128, then 512, at self-play's settings), with the share of simulations going through the opponent's turn and turns ahead; and the giant's position (`game/played/20261211-155641-1562540564.txt`, before move 180: does it still put the giant beside the mind bender?). Self-play changes only if it plays clearly better.
+
+### Open questions
+
+- Whether the reply should also try forcing moves first (captures, kills, conversions) when it samples, or whether keeping and comparing replies is enough.
+- With transpositions, an end of turn can be reached by several lines: credit goes along the one it was chosen by; its prior takes the line it was first found by.
+- How much memory the ends lists take at large budgets (each end is listed at every node of its turn above it).

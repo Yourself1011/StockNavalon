@@ -161,6 +161,17 @@ struct SearchConfig {
     // search, sampled turns ending in the same position are one turn, and a
     // turn ending in a position the tree has elsewhere shares its node.
     bool transpositions = false;
+    // Turn search, end-of-turn options (notes/design.md section 12): each end
+    // of a turn a line reached (the position the next turn starts from, or a
+    // finished game) becomes an option at every node of that turn above it
+    // but the root, chosen by PUCT beside the node's commands once the node
+    // has commandVisits simulations through it. Choosing one replays its
+    // line, so a promising turn can be searched on into the reply, by either
+    // side. Its prior is a share of the prior of the command its line takes
+    // from the node: the k ends found through that command hold k /
+    // commandVisits of it, split by their lines' geometric-mean priors after
+    // it; the command keeps the rest.
+    bool turnEnds = false;
 };
 
 // The policy PUCT approximately heads toward (Grill et al. 2020, "Monte-Carlo
@@ -363,6 +374,21 @@ class BatchedSearch {
         // with a backup other than MEAN, the value and utility backed up to
         // it, for toMove
         float backedValue = 0, backedUtility = 0;
+        // SearchConfig::turnEnds: the ends of this node's turn found below it
+        // (Tree::lines), each by the line it was first found by and this
+        // node's step on it, and how often it's been chosen here
+        struct EndOption {
+            int line = 0, step = 0, visits = 0;
+        };
+        std::vector<EndOption> ends;
+    };
+    // SearchConfig::turnEnds: a line within one turn, from its first node to
+    // the end of the turn: its steps (node, move), where it ends, and each
+    // step's log prior
+    struct Line {
+        std::vector<std::pair<int, int>> steps;
+        int end = -1;
+        std::vector<float> logPrior;
     };
     struct Tree {
         int game;
@@ -391,6 +417,10 @@ class BatchedSearch {
         // per root move, its simulations' leaves (SearchResult::leafCounts)
         std::vector<std::array<int, LEAF_KINDS>> leafCounts;
         std::vector<std::array<double, LEAF_KINDS>> leafValues;
+        // SearchConfig::turnEnds: the lines found, and the end-of-turn
+        // options the simulation in progress chose (node, option)
+        std::vector<Line> lines;
+        std::vector<std::pair<int, int>> chosenEnds;
     };
 
     SearchConfig config;
@@ -427,6 +457,16 @@ class BatchedSearch {
     // (SearchConfig::exploreCandidates)
     double choiceLogit(const Tree &tree, int a) const;
     void backup(Tree &tree, int leaf, float value, float utility);
+    // SearchConfig::turnEnds: the ends of the turns on the simulation's path,
+    // each an option at the nodes of its turn (before backup clears the path)
+    void addTurnEnds(Tree &tree, int leaf);
+    // a node's end-of-turn options' priors: per move, the share of its prior
+    // the ends found through it hold, and per option its prior
+    void endPriors(const Tree &tree, const Node &node, std::vector<double> &share,
+                   std::vector<double> &endPrior) const;
+    // an end-of-turn option's utility for the node's player: its end's own
+    // average (or backed-up utility), from every line into it
+    double endUtility(const Tree &tree, const Node &node, const Node::EndOption &option) const;
     // the budget: whether any is left, and how many simulations it's worth
     // (SearchConfig::countEvaluations)
     bool budgetLeft(const Tree &tree) const;

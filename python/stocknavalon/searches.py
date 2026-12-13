@@ -15,12 +15,15 @@ training.
     python -m stocknavalon.searches runs/ninth --style knight:0.3 none --evaluations 128
     python -m stocknavalon.searches runs/ninth --style knight:2 none --gift-turn 8 -1
     python -m stocknavalon.searches runs/ninth --ban-a archery --evaluations 128
+    python -m stocknavalon.searches runs/crazypool --evaluations 128 1024 --turn-search 8 \
+        --replies likely
 
 Turn search (notes/design.md section 9): "off" is command search, a number
 is turn search with that many commandVisits (0: PUCT at every node, large:
 the policy picks nearly every command), to --turn-horizon turns.
---evaluations sets both sides' budget in network evaluations a decision, so
-the comparison is at equal cost. --replies (how the policy picks commands, for
+--evaluations sets the budget in network evaluations a decision: one for both
+sides, so the comparison is at equal cost, or one each, for whether more search
+pays (--side-simulations does the same in simulations, with Gumbel search). --replies (how the policy picks commands, for
 either side) and --backup (how values are backed up) as in the other tools'
 search flags (stocknavalon/settings.py). The per-side flags take one value
 for both sides or one each, and combine: the sides differ in each that has
@@ -238,6 +241,9 @@ def main():
     parser.add_argument("--transpositions", nargs="+", choices=["on", "off"],
                         help="one node per position (SearchConfig::transpositions); one for "
                              "both sides or one each, with --side-simulations too")
+    parser.add_argument("--turn-ends", nargs="+", choices=["on", "off"],
+                        help="turn search's end-of-turn options (SearchConfig::turnEnds); one "
+                             "for both sides or one each")
     parser.add_argument("--plan", nargs=2, metavar=("A", "B"), default=["none", "none"],
                         help="each side's forced plan: none, bridge, naval or convert")
     parser.add_argument("--style", nargs="+", metavar="none|UNIT:STRENGTH",
@@ -261,11 +267,13 @@ def main():
                         help="turn changes a turn search looks across")
     parser.add_argument("--samples", type=int, default=1,
                         help="determinized games per decision, both sides (play uses 4)")
-    parser.add_argument("--evaluations", type=int,
-                        help="both sides' budget, in network evaluations a decision")
+    parser.add_argument("--evaluations", type=int, nargs="+",
+                        help="the budget in network evaluations a decision: one for both "
+                             "sides, or one each")
     parser.add_argument("--side-simulations", type=int, nargs=2, metavar=("A", "B"),
-                        help="simulations for each side, both with Gumbel search: "
-                             "whether more search pays")
+                        help="each side's budget in simulations, both with Gumbel search and "
+                             "--turn-search/--replies: whether more search pays (in "
+                             "evaluations: --evaluations A B)")
     parser.add_argument("--gumbel-candidates", type=int, default=16)
     parser.add_argument("--score-utility", type=float, nargs="+", default=[0.05],
                         help="the tie-break toward a bigger score lead; one for both "
@@ -284,6 +292,11 @@ def main():
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--blocks", type=int, default=6)
     args = parser.parse_args()
+    # the budget in evaluations, per side (None: in simulations)
+    evaluations = per_side(args.evaluations, 2, "--evaluations") if args.evaluations else None
+    if evaluations and args.side_simulations:
+        raise SystemExit("--side-simulations counts simulations; for a budget in evaluations "
+                         "each, --evaluations A B")
 
     device = torch.device(args.device) if args.device else pick_device()
     print(f"device: {device}", flush=True)
@@ -300,11 +313,26 @@ def main():
         for k, t in enumerate(per_side(args.transpositions, 2, "--transpositions")):
             if t is not None:
                 changes[k]["transpositions"] = t == "on"
+        # the search both sides use, as the bot plays it (turn search, replies)
+        for k, v in enumerate(per_side(turn_search_values(args.turn_search), 2, "--turn-search")
+                              if args.turn_search else [None, None]):
+            if v is not None:
+                changes[k].update(turn_search=True, command_visits=v, horizon=args.turn_horizon)
+        for k, r in enumerate(per_side(args.replies, 2, "--replies")):
+            if r is not None:
+                changes[k]["replies"] = REPLIES[r]
+        for k, e in enumerate(per_side(args.turn_ends, 2, "--turn-ends")):
+            if e is not None:
+                changes[k]["turn_ends"] = e == "on"
         # one match; --simulations doesn't apply
         args.simulations = [max(args.side_simulations)]
     else:
         # each side's changes, and how it's described
         parts: list[list[str]] = [[], []]
+        if evaluations and evaluations[0] != evaluations[1]:
+            for k in (0, 1):
+                changes[k]["simulations"] = evaluations[k]
+                parts[k].append(f"{evaluations[k]} evaluations")
         if args.replies and not args.turn_search:
             raise SystemExit("--replies: only with --turn-search")
         if args.turn_search:
@@ -326,6 +354,10 @@ def main():
             if t is not None:
                 changes[k]["transpositions"] = t == "on"
                 parts[k].append(f"transpositions {t}")
+        for k, e in enumerate(per_side(args.turn_ends, 2, "--turn-ends")):
+            if e is not None:
+                changes[k]["turn_ends"] = e == "on"
+                parts[k].append(f"end-of-turn options {e}")
         for k in (0, 1):
             if args.candidates:
                 changes[k]["gumbel_candidates"] = args.candidates[k]
@@ -369,8 +401,9 @@ def main():
         else:
             names = ["Gumbel", "PUCT"]
             changes[1] = dict(gumbel=False)
-    if args.evaluations:
-        args.simulations = [args.evaluations]
+    if evaluations:
+        # a side with its own budget has it in its changes
+        args.simulations = [max(evaluations)]
     for simulations in args.simulations:
         shared = pe.search_config(simulations=simulations, samples=args.samples, gumbel=True,
                                   gumbel_candidates=args.gumbel_candidates,
@@ -398,8 +431,10 @@ def main():
         share = won / decided if decided else math.nan
         # a rough 95% interval on the share of decided games won
         margin = 1.96 * math.sqrt(share * (1 - share) / decided) if decided else math.nan
-        label = ("each its own simulations" if args.side_simulations
-                 else f"{simulations} evaluations a decision" if args.evaluations
+        own = args.side_simulations or (evaluations and evaluations[0] != evaluations[1])
+        label = (("each its own budget, " + ("turn search" if args.turn_search else "command search"))
+                 if own
+                 else f"{simulations} evaluations a decision" if evaluations
                  else f"{simulations} simulations")
         paired = result["paired_margin"]
         by_pairs = f", by pairs ± {100 * paired:.0f}" if paired == paired else ""

@@ -276,6 +276,7 @@ bool BatchedSearch::descend(Tree &tree) {
             n = std::exchange(tree.resume, -1);
         } else {
             tree.path.clear();
+            tree.chosenEnds.clear();
         }
         while (true) {
             Node &node = tree.nodes[n];
@@ -312,17 +313,45 @@ bool BatchedSearch::descend(Tree &tree) {
                                       ? sum / (1 + node.parentVisits)
                                       : node.backedUtility;
                 double untried = estimate - config.fpuReduction * std::sqrt(explored);
+                // with end-of-turn options, the moves share their priors with
+                // the ends found through them
+                std::vector<double> share, endPrior;
+                const bool ends = config.turnEnds && !node.ends.empty();
+                if (ends) {
+                    endPriors(tree, node, share, endPrior);
+                }
                 double bestScore = -1e9;
                 for (std::size_t a = 0; a < node.moves.size(); a++) {
                     double q = node.visits[a]
                                    ? edgeUtility(tree, node, static_cast<int>(a))
                                : config.firstPlayUrgency ? untried
                                                          : 0.0;
-                    double u = scale * node.prior[a] / (1 + node.visits[a]);
+                    double prior = node.prior[a] * (ends ? 1 - share[a] : 1.0);
+                    double u = scale * prior / (1 + node.visits[a]);
                     if (q + u > bestScore) {
                         bestScore = q + u;
                         best = static_cast<int>(a);
                     }
+                }
+                int chosenEnd = -1;
+                for (std::size_t i = 0; ends && i < node.ends.size(); i++) {
+                    double q = endUtility(tree, node, node.ends[i]);
+                    double u = scale * endPrior[i] / (1 + node.ends[i].visits);
+                    if (q + u > bestScore) {
+                        bestScore = q + u;
+                        chosenEnd = static_cast<int>(i);
+                    }
+                }
+                if (chosenEnd >= 0) {
+                    // the end of a turn found before: its line replayed from
+                    // here, and the simulation goes on from where it ends
+                    const Line &line = tree.lines[node.ends[chosenEnd].line];
+                    for (std::size_t k = node.ends[chosenEnd].step; k < line.steps.size(); k++) {
+                        tree.path.push_back(line.steps[k]);
+                    }
+                    tree.chosenEnds.push_back({n, chosenEnd});
+                    n = line.end;
+                    continue;
                 }
             }
             if (node.child[best] < 0) {
@@ -502,6 +531,90 @@ double BatchedSearch::edgeUtility(const Tree &tree, const Node &node, int a) con
     return child.toMove == node.toMove ? child.backedUtility : -child.backedUtility;
 }
 
+double BatchedSearch::endUtility(const Tree &tree, const Node &node,
+                                 const Node::EndOption &option) const {
+    const Node &end = tree.nodes[tree.lines[option.line].end];
+    double u = config.backup == SearchConfig::Backup::MEAN ? meanUtility(end) : end.backedUtility;
+    return end.toMove == node.toMove ? u : -u;
+}
+
+void BatchedSearch::endPriors(const Tree &tree, const Node &node, std::vector<double> &share,
+                              std::vector<double> &endPrior) const {
+    const int slots = std::max(1, config.commandVisits);
+    // per move, the ends found through it; per end, its line's geometric-mean
+    // prior after that move (1 for a line ending there)
+    std::vector<int> found(node.moves.size(), 0);
+    std::vector<double> weight(node.ends.size(), 1.0), weights(node.moves.size(), 0.0);
+    for (std::size_t i = 0; i < node.ends.size(); i++) {
+        const Line &line = tree.lines[node.ends[i].line];
+        const int step = node.ends[i].step;
+        const int a = line.steps[step].second;
+        double logs = 0;
+        int count = 0;
+        for (std::size_t k = step + 1; k < line.steps.size(); k++) {
+            logs += line.logPrior[k];
+            count++;
+        }
+        weight[i] = count ? std::exp(logs / count) : 1.0;
+        found[a]++;
+        weights[a] += weight[i];
+    }
+    // the k ends through a move hold k / commandVisits of its prior
+    share.assign(node.moves.size(), 0.0);
+    for (std::size_t a = 0; a < node.moves.size(); a++) {
+        share[a] = static_cast<double>(std::min(found[a], slots)) / slots;
+    }
+    endPrior.assign(node.ends.size(), 0.0);
+    for (std::size_t i = 0; i < node.ends.size(); i++) {
+        const Line &line = tree.lines[node.ends[i].line];
+        const int a = line.steps[node.ends[i].step].second;
+        endPrior[i] = weights[a] > 0 ? node.prior[a] * share[a] * weight[i] / weights[a] : 0.0;
+    }
+}
+
+void BatchedSearch::addTurnEnds(Tree &tree, int leaf) {
+    const auto &path = tree.path;
+    // the path's turns: each from its first step (the root's, or a turn
+    // start's) to the node after its last step, the end of the turn
+    std::size_t first = 0;
+    for (std::size_t k = 0; k <= path.size(); k++) {
+        const int at = k < path.size() ? path[k].first : leaf;
+        const Node &node = tree.nodes[at];
+        const bool end = k == path.size() ? node.turnStart || node.terminal || node.atHorizon
+                                          : k > first && node.turnStart;
+        if (!end) {
+            continue;
+        }
+        // the line, made when a node of its turn doesn't have this end yet
+        int line = -1;
+        for (std::size_t s = first; s < k; s++) {
+            const int n = path[s].first;
+            if (n == 0) {
+                continue;  // the root's options are Gumbel's
+            }
+            Node &owner = tree.nodes[n];
+            if (std::any_of(owner.ends.begin(), owner.ends.end(),
+                            [&](const Node::EndOption &o) { return tree.lines[o.line].end == at; })) {
+                continue;
+            }
+            if (line < 0) {
+                Line made;
+                made.end = at;
+                for (std::size_t q = first; q < k; q++) {
+                    made.steps.push_back(path[q]);
+                    const Node &step = tree.nodes[path[q].first];
+                    made.logPrior.push_back(
+                        std::log(std::max(step.prior[path[q].second], 1e-12f)));
+                }
+                line = static_cast<int>(tree.lines.size());
+                tree.lines.push_back(std::move(made));
+            }
+            owner.ends.push_back({line, static_cast<int>(s - first), 0});
+        }
+        first = k;
+    }
+}
+
 std::vector<double> BatchedSearch::rootUtilityTotals(const Tree &tree) const {
     const Node &root = tree.nodes[0];
     if (config.backup == SearchConfig::Backup::MEAN && !merging()) {
@@ -659,6 +772,13 @@ float BatchedSearch::utilityOf(float value, float scoreLead, float turnsLeft) co
 
 void BatchedSearch::backup(Tree &tree, int leaf, float value, float utility) {
     int mover = tree.nodes[leaf].toMove;
+    if (config.turnEnds && config.turnSearch) {
+        addTurnEnds(tree, leaf);
+        for (auto [n, i] : tree.chosenEnds) {
+            tree.nodes[n].ends[i].visits++;
+        }
+        tree.chosenEnds.clear();
+    }
     if (!tree.path.empty()) {
         // where the simulation ended, for the root move it took
         const Node &root = tree.nodes[0], &end = tree.nodes[leaf];
@@ -964,6 +1084,44 @@ bool BatchedSearch::reuse(const Command &played, const SearchConfig &next) {
             kept.push_back(std::move(node));
         }
         tree.nodes = std::move(kept);
+        // the end-of-turn lines, renumbered: a line's steps above the new
+        // root are dropped (a prefix: the rest lie below it), and its
+        // options' steps move down by as many
+        std::vector<int> lineIndex(tree.lines.size(), -1), dropped(tree.lines.size(), 0);
+        std::vector<Line> lines;
+        for (std::size_t i = 0; i < tree.lines.size() && config.turnEnds; i++) {
+            const Line &line = tree.lines[i];
+            std::size_t from = 0;
+            while (from < line.steps.size() && index[line.steps[from].first] < 0) {
+                from++;
+            }
+            if (from == line.steps.size() || line.end < 0 || index[line.end] < 0) {
+                continue;
+            }
+            Line moved;
+            moved.end = index[line.end];
+            for (std::size_t k = from; k < line.steps.size(); k++) {
+                moved.steps.push_back({index[line.steps[k].first], line.steps[k].second});
+                moved.logPrior.push_back(line.logPrior[k]);
+            }
+            dropped[i] = static_cast<int>(from);
+            lineIndex[i] = static_cast<int>(lines.size());
+            lines.push_back(std::move(moved));
+        }
+        for (Node &node : tree.nodes) {
+            std::vector<Node::EndOption> ends;
+            for (Node::EndOption o : node.ends) {
+                if (o.line < static_cast<int>(lineIndex.size()) && lineIndex[o.line] >= 0 &&
+                    o.step >= dropped[o.line]) {
+                    o.step -= dropped[o.line];
+                    o.line = lineIndex[o.line];
+                    ends.push_back(o);
+                }
+            }
+            node.ends = std::move(ends);
+        }
+        tree.lines = std::move(lines);
+        tree.chosenEnds.clear();
         tree.positions.clear();
         if (merging()) {
             for (std::size_t k = 0; k < tree.nodes.size(); k++) {

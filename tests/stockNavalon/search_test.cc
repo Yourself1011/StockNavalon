@@ -743,8 +743,12 @@ TEST_CASE("turn search sees a win that only comes in the player's next turn") {
     REQUIRE(hasCommand(game, step));
     CapturingEvaluator evaluator;
     for (int commandVisits : {0, 4, 1000}) {
+      for (bool ends : {false, true}) {
         CAPTURE(commandVisits);
-        SearchResult r = search(game, Beliefs{}, evaluator, turnSearchConfig(commandVisits), 3);
+        CAPTURE(ends);
+        SearchConfig config = turnSearchConfig(commandVisits);
+        config.turnEnds = ends;
+        SearchResult r = search(game, Beliefs{}, evaluator, config, 3);
         CHECK(best(r) == step);
         double stepValue = -2;
         for (std::size_t i = 0; i < r.moves.size(); i++) {
@@ -753,7 +757,41 @@ TEST_CASE("turn search sees a win that only comes in the player's next turn") {
             }
         }
         CHECK(stepValue > 0.5);
+      }
     }
+}
+
+TEST_CASE("with end-of-turn options, more lines go on into the opponent's turn, within budget") {
+    Game game = makeGame(bigMap());
+    game.players[0].stars = 30;
+    ScoreEvaluator evaluator;
+    double meanTurns[2];
+    for (int k = 0; k < 2; k++) {
+        // (options come into play at nodes past commandVisits: at this
+        // budget, only a low threshold gets there)
+        SearchConfig config = turnSearchConfig(2);
+        config.simulations = 300;
+        config.gumbel = true;
+        config.countEvaluations = true;
+        config.replies = SearchConfig::Replies::LIKELY_FIRST;
+        config.turnEnds = k == 1;
+        BatchedSearch s({&game}, {Beliefs{}}, config, 11);
+        run(s, evaluator);
+        BatchedSearch::DepthStats d = s.takeDepthStats();
+        REQUIRE(d.simulations > 0);
+        meanTurns[k] = static_cast<double>(d.turns) / d.simulations;
+        CHECK(d.evaluations >= config.simulations);
+        CHECK(d.evaluations < config.simulations + config.maxTurnCommands);
+        SearchResult r = s.result(0);
+        REQUIRE(r.chosen >= 0);
+        for (std::size_t i = 0; i < r.moves.size(); i++) {
+            if (r.visits[i]) {
+                CHECK(std::abs(r.backed[i]) <= 1.0 + 1e-6);
+            }
+        }
+    }
+    // (1.02 without, 1.55 with, when written)
+    CHECK(meanTurns[1] > meanTurns[0] + 0.2);
 }
 
 TEST_CASE("turn search: lines reach further turns, within an evaluation budget") {
@@ -970,9 +1008,13 @@ TEST_CASE("every way of drawing replies and backing up stays within budget, and 
         for (SearchConfig::Backup backup :
              {SearchConfig::Backup::MEAN, SearchConfig::Backup::PBAR,
               SearchConfig::Backup::PBAR_OPPONENT}) {
+          for (bool ends : {false, true}) {
             CAPTURE(static_cast<int>(replies));
             CAPTURE(static_cast<int>(backup));
-            SearchConfig config = turnSearchConfig(4);
+            CAPTURE(ends);
+            // (options need nodes past commandVisits: a low one at this budget)
+            SearchConfig config = turnSearchConfig(ends ? 2 : 4);
+            config.turnEnds = ends;
             config.simulations = 200;
             config.gumbel = true;
             config.countEvaluations = true;
@@ -996,6 +1038,7 @@ TEST_CASE("every way of drawing replies and backing up stays within budget, and 
                 run(s, evaluator);
                 CHECK_FALSE(s.result(0).moves.empty());
             }
+          }
         }
     }
 }

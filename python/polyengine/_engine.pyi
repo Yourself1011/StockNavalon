@@ -1198,6 +1198,15 @@ class SearchConfig:
     def transpositions(self, arg: bool, /) -> None: ...
 
     @property
+    def turn_ends(self) -> bool:
+        """
+        turn search: the ends of turns lines found, options beside a node's commands past commandVisits (notes/design.md section 12)
+        """
+
+    @turn_ends.setter
+    def turn_ends(self, arg: bool, /) -> None: ...
+
+    @property
     def backup(self) -> Backup:
         """how a node's value comes from its children's (Backup)"""
 

@@ -45,8 +45,13 @@ import polyengine as pe
 
 from .model import DTYPES, Network, load_weights, pick_device
 from . import worker
-from .worker import (RECENT_GAMES, pool_snapshots, run_encoding, self_play_settings,
-                     snapshot_steps)
+from .worker import (
+    RECENT_GAMES,
+    pool_snapshots,
+    run_encoding,
+    self_play_settings,
+    snapshot_steps,
+)
 from .settings import add_search_arguments, search_config
 from .evaluate import gate_settled, gate_verdict, match
 from . import crazy
@@ -90,6 +95,8 @@ def fresh_kind(game: pe.GameRecord) -> str | None:
     if game.styled:
         return "mirror" if game.mirror else "styled"
     return "self"
+
+
 # the self-play worker process's own CPU threads for torch: its network runs
 # on the GPU, so a few are plenty, and more would compete with the run's
 WORKER_TORCH_THREADS = 2
@@ -155,10 +162,15 @@ def finite_weights(weights: dict) -> bool:
 
 def _fresh(losses: dict) -> str:
     """Losses on fresh games, as the status line shows them."""
-    return (f"value {_num(losses.get('value'), 3)}"
-            + (f", bias {losses['value_bias']:+.3f}" if losses.get("value_bias") is not None
-               else "")
-            + f" (of {_num(losses.get('games'))})")
+    return (
+        f"value {_num(losses.get('value'), 3)}"
+        + (
+            f", bias {losses['value_bias']:+.3f}"
+            if losses.get("value_bias") is not None
+            else ""
+        )
+        + f" (of {_num(losses.get('games'))})"
+    )
 
 
 def _style(text: str, code: str) -> str:
@@ -225,8 +237,11 @@ def pretty(e: dict[str, Any]) -> str:
                 )
                 + (
                     f", Crazy {e['crazy_pool']['games']} played"
-                    + (f" ({sum(e['crazy_pool']['dropped'].values())} dropped)"
-                       if e["crazy_pool"]["dropped"] else "")
+                    + (
+                        f" ({sum(e['crazy_pool']['dropped'].values())} dropped)"
+                        if e["crazy_pool"]["dropped"]
+                        else ""
+                    )
                     if e.get("crazy_pool")
                     else ""
                 )
@@ -235,12 +250,19 @@ def pretty(e: dict[str, Any]) -> str:
                 else ""
             )
             + (
-                "armies: " + ", ".join(f"{u} {100 * v:.0f}%" for u, v in e["armies"].items())
-                + (f", styled sides fielding their unit {100 * e['style_fielded']:.0f}%"
-                   if e.get("style_fielded") is not None else "")
-                + (", tiles at the end " + ", ".join(
-                    f"{k} {v:g}" for k, v in e["style_territory"].items())
-                   if e.get("style_territory") else "")
+                "armies: "
+                + ", ".join(f"{u} {100 * v:.0f}%" for u, v in e["armies"].items())
+                + (
+                    f", styled sides fielding their unit {100 * e['style_fielded']:.0f}%"
+                    if e.get("style_fielded") is not None
+                    else ""
+                )
+                + (
+                    ", tiles at the end "
+                    + ", ".join(f"{k} {v:g}" for k, v in e["style_territory"].items())
+                    if e.get("style_territory")
+                    else ""
+                )
                 + "  |  "
                 if e.get("armies")
                 else ""
@@ -276,9 +298,13 @@ def pretty(e: dict[str, Any]) -> str:
             f"loss {_num(losses.get('total'), 3)} "
             f"(policy KL {_num(losses.get('policy_kl'), 3)}, "
             f"value {_num(losses.get('value'), 3)})",
-            "fresh games: " + _fresh(fresh)
-            + "".join(f", {kind} {_fresh(e[f'fresh_{kind}'])}" for kind in FRESH_KINDS[1:]
-                      if e.get(f"fresh_{kind}")),
+            "fresh games: "
+            + _fresh(fresh)
+            + "".join(
+                f", {kind} {_fresh(e[f'fresh_{kind}'])}"
+                for kind in FRESH_KINDS[1:]
+                if e.get(f"fresh_{kind}")
+            ),
         ]
         return f"{when}  {_style('status', '1')}  " + "  |  ".join(parts)
     if kind == "evaluation":
@@ -635,22 +661,38 @@ def parser() -> argparse.ArgumentParser:
         "so it learns to play, and play against, what it neglects; public, and "
         "kept out of the held-out games and the self-play measures",
     )
-    p.add_argument("--pool-styles", action=argparse.BooleanOptionalAction, default=True,
-                   help="style entries in the opponent pool: the current network playing each "
-                   "style, in one-sided style games (both sides train), drawn by "
-                   "--pool-weighting with the networks and Crazy, so the styles that beat it "
-                   "come up most")
-    p.add_argument("--style-strength", type=float, default=0.3,
-                   help="a style game's strength (SearchConfig::styleStrength)")
-    p.add_argument("--style-value-weight", type=float, default=0.3,
-                   help="in a strategy style game, the share of the styled side's value "
-                   "target from its final progress in the strategy (2 x progress - 1; "
-                   "ValueTarget::styleWeight): what teaches the network to play a "
-                   "strategy over the whole game, where the search's nudge sees a turn "
-                   "or so")
-    p.add_argument("--style-strategy-weight", type=float, default=1.0,
-                   help="each strategy style's (expansion, economy) weight in a style game's "
-                   "draw, beside each unit's 1 - its share of the armies' spending")
+    p.add_argument(
+        "--pool-styles",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="style entries in the opponent pool: the current network playing each "
+        "style, in one-sided style games (both sides train), drawn by "
+        "--pool-weighting with the networks and Crazy, so the styles that beat it "
+        "come up most",
+    )
+    p.add_argument(
+        "--style-strength",
+        type=float,
+        default=0.3,
+        help="a style game's strength (SearchConfig::styleStrength)",
+    )
+    p.add_argument(
+        "--style-value-weight",
+        type=float,
+        default=0.3,
+        help="in a strategy style game, the share of the styled side's value "
+        "target from its final progress in the strategy (2 x progress - 1; "
+        "ValueTarget::styleWeight): what teaches the network to play a "
+        "strategy over the whole game, where the search's nudge sees a turn "
+        "or so",
+    )
+    p.add_argument(
+        "--style-strategy-weight",
+        type=float,
+        default=1.0,
+        help="each strategy style's (expansion, economy) weight in a style game's "
+        "draw, beside each unit's 1 - its share of the armies' spending",
+    )
     p.add_argument(
         "--handicap-share",
         type=float,
@@ -849,7 +891,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--crazy-games",
         type=int,
-        default=64,
+        default=6 * 12,
         help="anchors also play this many games against the real game's "
         "Crazy bot (stocknavalon.crazy; needs the oracle built and "
         "the game set up, docs/oracle.md), checking the rules as they "
@@ -1682,7 +1724,9 @@ class SelfPlayThread(threading.Thread):
         decided = [
             g.winner >= 0
             for g in recent
-            if g.handicap_leader < 0 and not g.catch_up and g.pool_opponent_seat < 0
+            if g.handicap_leader < 0
+            and not g.catch_up
+            and g.pool_opponent_seat < 0
             and not g.styled
         ]
         decided = decided[-worker.RECENT_GAMES :]
@@ -1879,7 +1923,9 @@ class SelfPlayThread(threading.Thread):
         """The share of the latest style games' styled sides that trained
         their style's unit."""
         with self._lock:
-            return None if self._measures is None else self._measures.get("style_fielded")
+            return (
+                None if self._measures is None else self._measures.get("style_fielded")
+            )
 
     def crazy_pool(self) -> dict | None:
         """The Crazy pool games (worker.CrazyPool): played, running, dropped."""
@@ -2328,7 +2374,8 @@ class EvaluationThread(threading.Thread):
                 with self._lock:
                     gate = anchors = None
                     if self._gate is not None and not (
-                            self._anchors is not None and self._gate_went_first):
+                        self._anchors is not None and self._gate_went_first
+                    ):
                         gate, self._gate = self._gate, None
                         self._gate_went_first = self._anchors is not None
                     else:

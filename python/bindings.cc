@@ -793,6 +793,9 @@ void bindConfigs(nb::module_ &m) {
                 "turn search: how the policy picks a command, for either side (Replies)")
         .def_rw("transpositions", &SearchConfig::transpositions,
                 "one node per position, whichever order of commands reached it")
+        .def_rw("turn_ends", &SearchConfig::turnEnds,
+                "turn search: the ends of turns lines found, options beside a node's commands "
+                "past commandVisits (notes/design.md section 12)")
         .def_rw("backup", &SearchConfig::backup,
                 "how a node's value comes from its children's (Backup)");
     m.def("regularized_policy", &regularizedPolicy, "prior"_a, "q"_a, "lambda_"_a,
