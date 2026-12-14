@@ -444,6 +444,7 @@ def match(model: Network, device: torch.device, search: pe.SearchConfig, games: 
             "not_started": not_started,
             "by_map": by_map(played),
             "by_size": by_size(played),
+            "by_tribe": by_tribe(played),
             "differences": [asdict(o) for o in outcomes
                             if o.won is None and not o.failed and o.error is None]}
 
@@ -469,6 +470,20 @@ def by_map(played: list[Outcome]) -> dict[str, dict[str, int]]:
             out[t] = {"games": len(games), "won": sum(o.won for o in games),
                       "decided": sum(o.decided for o in games)}
     return out
+
+
+def by_tribe(played: list[Outcome]) -> dict[str, dict[str, dict[str, int]]]:
+    """Per tribe, by name, as the network's ("as") and as Crazy's
+    ("against"): games played to the end, won by the network, and decided by
+    a capture."""
+    out = {"as": {}, "against": {}}
+    for o in played:
+        for side, tribe in (("as", o.tribes[o.seat]), ("against", o.tribes[1 - o.seat])):
+            d = out[side].setdefault(tribe, {"games": 0, "won": 0, "decided": 0})
+            d["games"] += 1
+            d["won"] += bool(o.won)
+            d["decided"] += o.decided
+    return {side: dict(sorted(d.items())) for side, d in out.items()}
 
 
 class CrazySeat:
@@ -624,6 +639,11 @@ def main():
     ended = [o for o in outcomes if o.won is not None]
     for t, d in list(by_map(ended).items()) + list(by_size(ended).items()):
         print(f"  {str(t):12s} won {d['won']} of {d['games']} ({d['decided']} decided)")
+    tribes = by_tribe(ended)
+    for side, title in (("as", "playing as"), ("against", "against Crazy as")):
+        print(f"  {title}:")
+        for t, d in tribes[side].items():
+            print(f"    {t:12s} won {d['won']} of {d['games']} ({d['decided']} decided)")
 
 
 if __name__ == "__main__":
