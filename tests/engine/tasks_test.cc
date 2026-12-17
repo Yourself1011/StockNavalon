@@ -129,6 +129,34 @@ TEST_CASE("Pacifist: a stomp on a hidden unit doesn't start the count over (game
     }
 }
 
+TEST_CASE("Pacifist: a stomp starts the count over when a full attack would hurt, even dealing nothing (game)") {
+    for (bool full : {true, false}) {
+        CAPTURE(full);
+        // a Juggernaut on 3 HP beside a full-health enemy Giant: half its
+        // attack floors to nothing
+        std::vector<std::string> water;
+        for (int y = 0; y < 8; y++) {
+            water.push_back("3 " + std::to_string(y) + " W");
+        }
+        Game game = makeGame(bigMap(water));
+        if (!full) {
+            game.settings.rulesVersion = RuleVersions::AREA_DAMAGE_COUNTS_FULL_ATTACK - 1;
+        }
+        clearUnits(game);
+        Player &player = game.players[0];
+        player.techs.set(TechTypes::MEDITATION);
+        player.peacefulTurns = 3;
+        int jug = addUnit(game, 0, UnitTypes::GIANT, 3, 3);
+        game.units[jug].type = UnitTypes::JUGGERNAUT;
+        game.units[jug].hp = 30;
+        int enemy = addUnit(game, 1, UnitTypes::GIANT, 2, 5);
+        int hp = game.units[enemy].hp;
+        game.apply({CommandTypes::MOVE, game.index(3, 3), game.index(3, 4)});
+        REQUIRE(game.units[enemy].hp == hp);
+        CHECK(player.peacefulTurns == (full ? 0 : 3));
+    }
+}
+
 TEST_CASE("Pacifist: 5 turns without attacking after Meditation") {
     Game game = makeGame(bigMap());
     clearUnits(game);

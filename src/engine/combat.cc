@@ -80,6 +80,17 @@ int Game::areaDamage(const Unit &attacker, const Unit &victim) const {
     return settings.follows(RuleVersions::AREA_DAMAGE_FLOORED) ? half / 10 * 10 : half;
 }
 
+bool Game::areaDamageCounts(const Unit &attacker, const Unit &victim, int amount) const {
+    // a hidden victim doesn't count (HIDDEN_STOMPS_UNCOUNTED); otherwise the
+    // damage a full attack would do, or before, the area damage itself
+    if (victim.hidden && settings.follows(RuleVersions::HIDDEN_STOMPS_UNCOUNTED)) {
+        return false;
+    }
+    return settings.follows(RuleVersions::AREA_DAMAGE_COUNTS_FULL_ATTACK)
+               ? previewAttack(attacker, victim).damage > 0
+               : amount > 0;
+}
+
 std::vector<int> Game::areaVictims(const Unit &attacker, int tile) const {
     bool floored = settings.follows(RuleVersions::AREA_DAMAGE_FLOORED);
     std::vector<int> victims;
@@ -111,9 +122,8 @@ void Game::stomp(int unitIdx) {
         units[victim].facing = Directions::nearest(-dx, -dy);
         int amount = areaDamage(unit, units[victim]);
         // a stomp that hurts starts Pacifist over, and is an attack on the
-        // victim's tribe, unless the victim was hidden
-        bool counts = amount > 0 && !(units[victim].hidden &&
-                                      settings.follows(RuleVersions::HIDDEN_STOMPS_UNCOUNTED));
+        // victim's tribe
+        bool counts = areaDamageCounts(unit, units[victim], amount);
         if (counts && settings.follows(RuleVersions::STOMP_AND_SIEGE_ATTACK)) {
             onAttack(unit.owner, units[victim].owner, true);
         } else if (counts && settings.follows(RuleVersions::PACIFIST_NEEDS_DAMAGE)) {
@@ -182,6 +192,11 @@ void Game::attack(int unitIdx, int target) {
             int amount = areaDamage(unit, units[victim]);
             unit.facing = Directions::nearest(dx, dy);
             units[victim].facing = Directions::nearest(-dx, -dy);
+            // each victim's tribe is attacked too, as by a stomp
+            if (settings.follows(RuleVersions::AREA_DAMAGE_COUNTS_FULL_ATTACK) &&
+                areaDamageCounts(unit, units[victim], amount)) {
+                onAttack(unit.owner, units[victim].owner, true);
+            }
             splashDamage(unitIdx, victim, amount);
         }
     };

@@ -204,6 +204,25 @@ TEST_CASE("an Explorer reward's lighthouse adds its population after what the le
     }
 }
 
+TEST_CASE("border growth recomputes everyone's connections but the growing player's (game)") {
+    // the capital (1,1) and a city at (5,1) on a road, its connection not
+    // worked out yet; the city levels up to 4 and grows its borders
+    for (bool spares : {true, false}) {
+        CAPTURE(spares);
+        Game game = makeGame(fieldMap({"2 1 F=", "3 1 F=", "4 1 F="}));
+        if (!spares) {
+            game.settings.rulesVersion = RuleVersions::BORDER_GROWTH_SPARES_OWN_CONNECTIONS - 1;
+        }
+        int city = game.foundCity(game.index(5, 1), 0);
+        REQUIRE(game.cities[city].connectedFor == -1);
+        game.cities[city].level = 4;
+        game.cities[city].pendingRewards = 1;
+        game.apply({CommandTypes::CITYREWARD, game.cities[city].tile, -1, CityRewards::BORDERGROWTH});
+        CHECK(game.cities[city].borderGrown);
+        CHECK(game.cities[city].connectedFor == (spares ? -1 : 0));
+    }
+}
+
 TEST_CASE("water routes: bridges end them, and they leave land only onto a port or a bridge (game)") {
     // water, a field with a city, water, along the top row
     Game game = makeGame(fieldMap({"1 0 W", "2 0 W", "4 0 W", "5 0 W"}));

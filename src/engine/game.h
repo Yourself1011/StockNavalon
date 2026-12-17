@@ -350,7 +350,19 @@ constexpr int SPENT_UNITS_ATTACKED = 87;
 // ports scenario and a game against Crazy, a capital levelling up before a
 // city a port had just connected)
 constexpr int EXPLORER_POPULATION_LAST = 88;
-constexpr int LATEST = 88;
+// border growth recomputes every other player's connections, not those of
+// the player whose city grew, which keep what they had until something else
+// recomputes them (game: CityRewardAction.AddBorderGrowthActions leaves the
+// rewarded player out of its UpdateCityConnectionsAction; a game against
+// Crazy, where the new border cut a link through an enemy port)
+constexpr int BORDER_GROWTH_SPARES_OWN_CONNECTIONS = 89;
+// area damage (a stomp, a splash) counts as an attack (Pacifist starts over,
+// embassies, war) when a full attack on the victim would hurt it, even if
+// the floored half it deals is nothing (game: GetBattleResults sets
+// shouldResetPacifistTask from the full attack's damage; a game against
+// Crazy, a Juggernaut on 3 HP stomping one on 40)
+constexpr int AREA_DAMAGE_COUNTS_FULL_ATTACK = 90;
+constexpr int LATEST = 90;
 } // namespace RuleVersions
 
 struct GameSettings {
@@ -784,6 +796,9 @@ class Game {
     // units next to a tile it hits: in the game's order, the attacker ends
     // facing the first
     int areaDamage(const Unit &attacker, const Unit &victim) const;
+    // whether it counts as an attack on the victim's tribe (Pacifist,
+    // embassies, war), dealing `amount`
+    bool areaDamageCounts(const Unit &attacker, const Unit &victim, int amount) const;
     std::vector<int> areaVictims(const Unit &attacker, int tile) const;
 
     // cities.cc

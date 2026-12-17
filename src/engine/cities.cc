@@ -502,7 +502,12 @@ void Game::rewardEffect(int city, CityReward reward) {
                             [&](int t) { reveal(c.owner, t); });
         }
         if (settings.follows(RuleVersions::GAME_CONNECTIONS)) {
-            connectNow(ALL_PLAYERS);
+            // everyone's but the growing player's (BORDER_GROWTH_SPARES_OWN_CONNECTIONS)
+            std::uint32_t which = ALL_PLAYERS;
+            if (settings.follows(RuleVersions::BORDER_GROWTH_SPARES_OWN_CONNECTIONS)) {
+                which &= ~(std::uint32_t{1} << c.owner);
+            }
+            connectNow(which);
         }
         break;
     case PARK:
