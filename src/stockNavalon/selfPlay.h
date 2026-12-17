@@ -153,6 +153,10 @@ struct SelfPlayConfig {
     // per strategy (StyleKinds after UNIT), as the draw lays them out; empty
     // for the draw above. Mirrors keep theirs.
     std::vector<double> styleWeights;
+    // the mirrors' styles by these weights instead, in the same layout (the
+    // worker's: most for the styles the network plays worst, by the opponent
+    // pool's results); empty for the draw above
+    std::vector<double> mirrorWeights;
     // One-sided style games in pairs (the pool's style entries, for steadier
     // win rates): the same setup twice, the style on each seat once. Other
     // games stay unpaired. Ignored when every game is paired.
@@ -328,10 +332,13 @@ class SelfPlaySession {
     // what style games draw from from now on (SelfPlayConfig::armySpending)
     void setArmySpending(std::vector<double> spending) { config.armySpending = std::move(spending); }
     // the share of one-sided style games started from now on, and their
-    // styles' weights (SelfPlayConfig::styleShare, styleWeights)
-    void setStyleDraw(double share, std::vector<double> weights) {
+    // styles' weights, and the mirrors' (SelfPlayConfig::styleShare,
+    // styleWeights, mirrorWeights)
+    void setStyleDraw(double share, std::vector<double> weights,
+                      std::vector<double> mirrorWeights = {}) {
         config.styleShare = share;
         config.styleWeights = std::move(weights);
+        config.mirrorWeights = std::move(mirrorWeights);
     }
     int threads() const { return config.threads; }
     // per side, how deep its searches have gone so far (BatchedSearch::DepthStats)

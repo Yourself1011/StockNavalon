@@ -258,9 +258,12 @@ def pretty(e: dict[str, Any]) -> str:
                     else ""
                 )
                 + (
-                    ", tiles at the end "
-                    + ", ".join(f"{k} {v:g}" for k, v in e["style_territory"].items())
-                    if e.get("style_territory")
+                    "; mirrors: "
+                    + ", ".join(
+                        f"{k.removesuffix(' style')} {100 * v:.0f}%"
+                        for k, v in e["style_mirrors"].items()
+                    )
+                    if e.get("style_mirrors")
                     else ""
                 )
                 + "  |  "
@@ -1649,6 +1652,8 @@ def status(
         # and the tiles strategy-styled sides held at the end
         "style_fielded": player.style_fielded(),
         "style_territory": player.measure("style_territory"),
+        # where the mirrors go (Worker.mirror_weights)
+        "style_mirrors": player.measure("style_mirrors"),
         "commands_per_turn": (
             None
             if player.commands_per_turn() is None

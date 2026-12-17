@@ -391,6 +391,14 @@ TEST_CASE("one-sided style games follow the pool's weights; mirrors keep theirs"
         units.insert(r.styles[0].unit);
     }
     CHECK(units.size() > 1);
+    // or by its own weights, given: only expansion weighs anything
+    config.mirrorWeights.assign(config.styleWeights.size(), 0.0);
+    config.mirrorWeights[UnitTypes::UNIT_TYPE_SIZE + StyleKinds::EXPANSION - 1] = 1.0;
+    for (const GameRecord &r : playSession(config, 16, 61)) {
+        REQUIRE(r.styles.size() == 2);
+        CHECK(r.styles[0] == r.styles[1]);
+        CHECK(r.styles[0].kind == StyleKinds::EXPANSION);
+    }
 }
 
 TEST_CASE("one-sided style games come in pairs, the style on each seat once; other games don't") {

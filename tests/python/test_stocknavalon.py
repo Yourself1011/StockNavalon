@@ -1272,3 +1272,27 @@ def test_the_pool_plays_its_style_entries_as_one_sided_style_games(tmp_path):
     records = pe.load_records(str(tmp_path / "records.txt"))
     styled = [sum(s is not None for s in r.styles) for r in records]
     assert styled.count(1) >= len(records) / 2 and 2 not in styled
+
+
+def test_mirrors_go_to_the_styles_the_network_plays_worst():
+    # the reverse of the pool's draw: by the current network's win rate
+    # against each style's entry, a unit's times 1 - its share of spending,
+    # none above the cap
+    from types import SimpleNamespace
+    from stocknavalon.worker import MIRROR_CAP, Worker, style_entries
+    entries = style_entries()
+    rates = {name: 0.5 for name, _ in entries}
+    rates["expansion style"] = 0.9   # the styled side wins 10%: played badly
+    rates["knight style"] = 0.3      # the styled side wins 70%: played well
+    spending = [0.0] * len(pe.UnitType)
+    spending[int(pe.UnitType.ARCHER)] = 9.0   # the favourite
+    spending[int(pe.UnitType.RIDER)] = 1.0
+    fake = SimpleNamespace(_styles=entries, _spending=[spending],
+                           _win_rate=lambda name: rates[name])
+    weights = dict(zip([n for n, _ in entries],
+                       [Worker.mirror_weights(fake)[k] for _, k in entries]))
+    assert abs(sum(Worker.mirror_weights(fake)) - 1) < 1e-9
+    assert max(weights.values()) <= MIRROR_CAP + 1e-9
+    assert weights["expansion style"] == max(weights.values())
+    assert weights["knight style"] < weights["rider style"] < weights["catapult style"]
+    assert weights["archer style"] < weights["knight style"]

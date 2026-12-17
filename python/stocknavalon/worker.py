@@ -53,6 +53,30 @@ POOL_RESULTS = 50
 # the least weight a pool entry is drawn with, whatever its win rate: one it
 # no longer struggles with still comes up now and then, so it isn't forgotten
 POOL_FLOOR = 0.05
+# the most of the mirrors any one style takes, so one the network can't win
+# with (a weak style, not a weakness) can't take them over
+MIRROR_CAP = 0.25
+
+
+def capped(weights: list[float], cap: float) -> list[float]:
+    """The weights as shares summing to 1, none above `cap` (as long as
+    enough are nonzero): those over it held at it, the rest scaled up to
+    fill what's left."""
+    w = np.maximum(np.asarray(weights, dtype=float), 0.0)
+    if w.sum() <= 0:
+        return w.tolist()
+    held = np.zeros(len(w), dtype=bool)
+    while True:
+        free = w * ~held
+        room = 1.0 - cap * held.sum()
+        if free.sum() <= 0 or room <= 0:
+            break
+        share = np.where(held, cap, free * room / free.sum())
+        over = (share > cap + 1e-12) & ~held
+        if not over.any():
+            return share.tolist()
+        held |= over
+    return (w / w.sum()).tolist()
 
 
 def style_entries() -> list[tuple[str, int]]:
@@ -259,6 +283,22 @@ class Worker:
         return {"network": float(weights[:n].sum()), "crazy": float(weights[n:n + c].sum()),
                 "style": float(weights[n + c:].sum()), "style_weights": style_weights}
 
+    def mirror_weights(self) -> list[float]:
+        """The mirrors' style weights, in the style draw's layout: the reverse
+        of the pool's draw, most for the styles the network plays worst, by
+        the current network's win rate against each style's entry, squared
+        (at least POOL_FLOOR); a unit's times 1 - its share of the armies'
+        spending, so its favourites stay rare; none above MIRROR_CAP of them."""
+        spent = np.mean(self._spending, axis=0) if self._spending else None
+        total = float(spent.sum()) if spent is not None else 0.0
+        weights = [0.0] * (len(pe.UnitType) + 2)
+        for name, k in self._styles:
+            w = max(POOL_FLOOR, self._win_rate(name) ** 2)
+            if k < len(pe.UnitType) and total > 0:
+                w *= 1 - float(spent[k]) / total
+            weights[k] = w
+        return capped(weights, MIRROR_CAP)
+
     def _style_draw(self, runner: SelfPlay):
         """The self-play sessions' one-sided style games: their share, so the
         style entries get their share of the pool's games, and which styles."""
@@ -269,7 +309,8 @@ class Worker:
         # pool games against networks and Crazy are played elsewhere: the
         # sessions play the rest, of which these are a part
         rest = max(1e-9, 1 - share * (split["network"] + split["crazy"]))
-        runner.set_style_draw(min(1.0, share * split["style"] / rest), split["style_weights"])
+        runner.set_style_draw(min(1.0, share * split["style"] / rest), split["style_weights"],
+                              self.mirror_weights())
 
     def _drawer(self):
         """A function drawing a pool network to play (`--pool-weighting`),
@@ -329,6 +370,13 @@ class Worker:
                              for u in np.argsort(-spent)[:4] if spent[u] > 0}
         if self._fielded:
             out["style_fielded"] = round(float(np.mean(self._fielded)), 3)
+        if self._styles:
+            # where the mirrors go: the top styles, and the strategies
+            names = {k: name for name, k in self._styles}
+            shares = {names[k]: w for k, w in enumerate(self.mirror_weights()) if k in names}
+            top = sorted(shares, key=shares.get, reverse=True)[:4]
+            out["style_mirrors"] = {n: round(shares[n], 3) for n in
+                                    dict.fromkeys(top + ["expansion style", "economy style"])}
         if any(self._territory[k] for k in ("expansion", "economy")):
             out["style_territory"] = {k: round(float(np.mean(v)), 1)
                                       for k, v in self._territory.items() if v}

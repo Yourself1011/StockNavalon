@@ -1282,6 +1282,15 @@ class SelfPlayConfig:
     def style_strategy_weight(self, arg: float, /) -> None: ...
 
     @property
+    def mirror_weights(self) -> list[float]:
+        """
+        mirrors' style weights, in style_weights' layout; empty for the usual draw
+        """
+
+    @mirror_weights.setter
+    def mirror_weights(self, arg: Sequence[float], /) -> None: ...
+
+    @property
     def pair_style_games(self) -> bool:
         """
         one-sided style games in pairs, the style on each seat once (other games unpaired)
@@ -1808,9 +1817,9 @@ class SelfPlaySession:
     def set_fog_share(self, share: float) -> None:
         """The share of games started from now on that have fog."""
 
-    def set_style_draw(self, share: float, weights: Sequence[float]) -> None:
+    def set_style_draw(self, share: float, weights: Sequence[float], mirror_weights: Sequence[float] = []) -> None:
         """
-        The share of one-sided style games started from now on, and their styles' weights: per unit type, then per strategy (SelfPlayConfig.style_weights).
+        The share of one-sided style games started from now on, and their styles' weights, and the mirrors': per unit type, then per strategy (SelfPlayConfig.style_weights, mirror_weights).
         """
 
     def set_army_spending(self, spending: Sequence[float]) -> None:
@@ -1953,7 +1962,7 @@ def play_random_games(games: int, tribes: Sequence[Tribe], type: MapType = MapTy
 
 ENCODING_VERSION: int = 22
 
-RULES_VERSION: int = 88
+RULES_VERSION: int = 90
 
 MAP_TYPE_COUNT: int = 6
 

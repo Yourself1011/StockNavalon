@@ -178,12 +178,14 @@ void SelfPlaySession::setUp(Slot &slot, int number, int setup, double mirrorShar
                     weights[u] = 0;
                 }
             }
-            // a one-sided game's style by the opponent pool's weights, when
-            // given (styleWeights), among those this map allows
-            if (!mirror && config.styleWeights.size() == weights.size()) {
+            // a one-sided game's style by the opponent pool's weights, a
+            // mirror's by its own, when given (styleWeights, mirrorWeights),
+            // among those this map allows
+            const std::vector<double> &given = mirror ? config.mirrorWeights : config.styleWeights;
+            if (given.size() == weights.size()) {
                 std::vector<double> pool(weights.size(), 0.0);
                 for (std::size_t i = 0; i < weights.size(); i++) {
-                    pool[i] = weights[i] > 0 ? std::max(0.0, config.styleWeights[i]) : 0.0;
+                    pool[i] = weights[i] > 0 ? std::max(0.0, given[i]) : 0.0;
                 }
                 if (std::accumulate(pool.begin(), pool.end(), 0.0) > 0) {
                     weights = std::move(pool);

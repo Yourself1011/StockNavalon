@@ -855,6 +855,8 @@ void bindConfigs(nb::module_ &m) {
         .def_rw("style_strength", &SelfPlayConfig::styleStrength, "a style game's strength")
         .def_rw("style_strategy_weight", &SelfPlayConfig::styleStrategyWeight,
                 "each strategy style's weight in a style game's draw")
+        .def_rw("mirror_weights", &SelfPlayConfig::mirrorWeights,
+                "mirrors' style weights, in style_weights' layout; empty for the usual draw")
         .def_rw("pair_style_games", &SelfPlayConfig::pairStyleGames,
                 "one-sided style games in pairs, the style on each seat once (other games "
                 "unpaired)")
@@ -1384,8 +1386,10 @@ void bindSearch(nb::module_ &m) {
         .def("set_fog_share", &SelfPlaySession::setFogShare, "share"_a,
              "The share of games started from now on that have fog.")
         .def("set_style_draw", &SelfPlaySession::setStyleDraw, "share"_a, "weights"_a,
+             "mirror_weights"_a = std::vector<double>{},
              "The share of one-sided style games started from now on, and their styles' "
-             "weights: per unit type, then per strategy (SelfPlayConfig.style_weights).")
+             "weights, and the mirrors': per unit type, then per strategy "
+             "(SelfPlayConfig.style_weights, mirror_weights).")
         .def("set_army_spending", &SelfPlaySession::setArmySpending, "spending"_a,
              "What style games started from now on draw from (SelfPlayConfig.army_spending).")
         .def("finish_after", &SelfPlaySession::finishAfter, "moves"_a,
