@@ -1207,6 +1207,22 @@ class SearchConfig:
     def turn_ends(self, arg: bool, /) -> None: ...
 
     @property
+    def ismcts(self) -> bool:
+        """
+        with fog, one tree over a pool of `guesses`, a guess per simulation, for the budget of the trees it replaces (notes/design.md section 2)
+        """
+
+    @ismcts.setter
+    def ismcts(self, arg: bool, /) -> None: ...
+
+    @property
+    def guesses(self) -> int:
+        """ISMCTS: the guesses drawn per decision, cycled over its simulations"""
+
+    @guesses.setter
+    def guesses(self, arg: int, /) -> None: ...
+
+    @property
     def backup(self) -> Backup:
         """how a node's value comes from its children's (Backup)"""
 
@@ -1765,7 +1781,7 @@ class SelfPlaySession:
 
     def depth_stats(self) -> list:
         """
-        Per side: simulations so far, their mean depth in moves below the root (a sampled turn is one), the share that reached the opponent's turn, their mean turn changes (turn search reaches further), the network evaluations asked for, and with transpositions the positions found already in the tree (merged) and new (made), with merged's share as transposition_hits.
+        Per side: simulations so far, their mean depth in moves below the root (a sampled turn is one), the share that reached the opponent's turn, their mean turn changes (turn search reaches further), the network evaluations asked for, and with transpositions the positions found already in the tree (merged) and new (made), with merged's share as transposition_hits, and the searches' own CPU time (search_seconds, not the network's; draw_seconds of it drawing determinizations), and with ISMCTS the evaluations of a node in another view (reevaluations, of evaluations).
         """
 
     @property

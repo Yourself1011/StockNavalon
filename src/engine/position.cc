@@ -1,4 +1,5 @@
 #include "game.h"
+#include "view.h"
 
 #include <algorithm>
 #include <numeric>
@@ -205,5 +206,104 @@ std::uint64_t Game::positionHash() const {
     }
     // Left out: the map's size and type, the settings and whether it
     // started with roads, which never change during a game.
+    return h.h;
+}
+
+std::uint64_t viewHash(const PlayerView &view) {
+    Hasher h;
+    h.add(view.player);
+    h.add(view.turn);
+    h.add(view.currentPlayer);
+    h.add(view.winner);
+    h.addAll(view.headStart);
+    h.addAll(view.capitalIncome);
+    for (const TechSet &banned : view.bannedTechs) {
+        h.add(static_cast<std::int64_t>(banned.to_ullong()));
+    }
+    h.add(view.stars);
+    h.add(view.income);
+    h.add(static_cast<std::int64_t>(view.techs.to_ullong()));
+    for (const auto &tribe : view.tribes) {
+        h.add(tribe ? *tribe : -1);
+    }
+    h.addAll(view.alive);
+    h.addAll(view.met);
+    h.addAll(view.scores);
+    h.add(static_cast<std::int64_t>(view.scoreHistory.size()));
+    for (const ScoreRecord &s : view.scoreHistory) {
+        h.add(s.player);
+        h.add(s.turn);
+        h.add(s.score);
+    }
+    h.addAll(view.effectsSincePublished);
+    h.addAll(view.effectsInLastChange);
+    h.addAll(view.effectsInChanges);
+    h.add(static_cast<std::int64_t>(view.tasksDone.to_ullong()));
+    h.add(static_cast<std::int64_t>(view.monumentsBuilt.to_ullong()));
+    h.add(view.kills);
+    h.add(view.peacefulTurns);
+    h.add(view.lighthousesFound);
+    h.addAll(view.attackedOnTurns);
+    h.add(static_cast<std::int64_t>(view.convertedAway.size()));
+    for (auto [type, passenger] : view.convertedAway) {
+        h.add(type);
+        h.add(passenger);
+    }
+    h.addAll(view.firstOccupied);
+    for (const PlayerView::Relation &r : view.relations) {
+        h.add(r.peace);
+        h.add(r.theyAsked);
+        h.add(r.weAsked);
+        h.add(r.ourEmbassy);
+        h.add(r.theirEmbassy);
+    }
+    // units and cities by the tile they're on, never their index: indices
+    // follow the order things were made in
+    for (const PlayerView::TileView &t : view.tiles) {
+        h.add(t.explored);
+        h.add(t.terrain);
+        h.add(t.resource);
+        h.add(t.building);
+        h.add(t.level);
+        h.add(t.turnsToLevelUp);
+        h.add(t.climate ? *t.climate : -1);
+        for (int finders : t.lighthouseFinders) {
+            h.add(finders);
+        }
+        h.add(t.road);
+        h.add(t.ownRoad);
+        h.add(t.owner);
+        h.add(t.knownLand);
+        if (t.unit >= 0) {
+            const PlayerView::UnitView &u = view.units[t.unit];
+            h.add(u.type);
+            h.add(u.passenger);
+            h.add(u.owner);
+            h.add(u.hp);
+            h.add(u.maxHp);
+            h.add(u.kills);
+            h.add(u.veteran);
+            h.add(u.hidden);
+            h.add(u.canMove);
+            h.add(u.canAttack);
+            h.add(u.canAct);
+            h.add(u.hiddenEnemyNear);
+        } else {
+            h.add(-1);
+        }
+        if (t.city >= 0) {
+            const PlayerView::CityView &c = view.cities[t.city];
+            h.add(c.owner);
+            h.add(c.level);
+            h.add(c.population);
+            h.add(c.capitalOf);
+            h.add(c.wall);
+            h.add(c.parks);
+        } else {
+            h.add(-1);
+        }
+    }
+    h.add(static_cast<std::int64_t>(view.units.size()));
+    h.add(static_cast<std::int64_t>(view.cities.size()));
     return h.h;
 }

@@ -22,6 +22,7 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
                          replies: list[str] | None = None,
                          transpositions: list[str] | None = None,
                          turn_ends: list[str] | None = None,
+                         ismcts: list[str] | None = None,
                          evaluations: int | None = None) -> None:
     """The search flags, with these defaults (the rest are SearchConfig's)."""
     defaults = pe.SearchConfig()
@@ -29,7 +30,10 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
     g.add_argument("--simulations", type=int, default=simulations,
                    help="per determinized game")
     g.add_argument("--samples", type=int, default=samples,
-                   help="determinized games per decision")
+                   help="determinized games per decision (with ISMCTS, the budget is as many "
+                        "trees' worth)")
+    g.add_argument("--guesses", type=int, default=defaults.guesses,
+                   help="ISMCTS: the guesses drawn per decision, cycled over its simulations")
     g.add_argument("--horizon", type=int, default=None,
                    help="turn changes a search line may cross; by default no cutoff, "
                         "or 3 with --turn-search")
@@ -70,6 +74,11 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
                         "node's commands once it's past commandVisits, so promising turns are "
                         "searched into the reply (SearchConfig::turnEnds; notes/design.md "
                         "section 12). One per side, as --turn-search")
+    g.add_argument("--ismcts", nargs="+", default=ismcts, choices=["on", "off"],
+                   help="with fog, one tree over a pool of --guesses, a guess per simulation, "
+                        "instead of a tree per sample, for the same budget "
+                        "(SearchConfig::ismcts; notes/design.md section 2). One per side, "
+                        "as --turn-search")
     g.add_argument("--style", nargs="+", default=None, metavar="none|UNIT:STRENGTH",
                    help="a style for the side's own choices: moves chosen as if each "
                         "position were worth STRENGTH x its progress toward fielding UNIT "
@@ -118,6 +127,7 @@ def side_count(args: argparse.Namespace) -> int:
     return max(len(v) for v in (args.turn_search, args.replies, args.backup,
                                  getattr(args, "transpositions", None),
                                  getattr(args, "turn_ends", None),
+                                 getattr(args, "ismcts", None),
                                  getattr(args, "style", None), [None]) if v)
 
 
@@ -132,6 +142,7 @@ def side_searches(args: argparse.Namespace, sides: int, **overrides) -> list[pe.
     backups = per_side(args.backup, sides, "--backup")
     merges = per_side(getattr(args, "transpositions", None), sides, "--transpositions")
     ends = per_side(getattr(args, "turn_ends", None), sides, "--turn-ends")
+    ismcts = per_side(getattr(args, "ismcts", None), sides, "--ismcts")
     styles = per_side(getattr(args, "style", None), sides, "--style")
     out = []
     for side in range(sides):
@@ -139,6 +150,7 @@ def side_searches(args: argparse.Namespace, sides: int, **overrides) -> list[pe.
         horizon = (args.horizon if args.horizon is not None
                    else 3 if v is not None else pe.UNLIMITED_HORIZON)
         fields = dict(simulations=args.evaluations or args.simulations, samples=args.samples,
+                      guesses=args.guesses,
                       horizon=horizon, exploration=args.exploration, gumbel=args.gumbel,
                       gumbel_candidates=args.gumbel_candidates,
                       score_utility=args.score_utility, win_sooner=args.win_sooner,
@@ -152,6 +164,8 @@ def side_searches(args: argparse.Namespace, sides: int, **overrides) -> list[pe.
             fields["transpositions"] = merges[side] == "on"
         if ends[side] is not None:
             fields["turn_ends"] = ends[side] == "on"
+        if ismcts[side] is not None:
+            fields["ismcts"] = ismcts[side] == "on"
         unit, strength, kind = style_value(styles[side])
         if kind is not None:
             fields["style_unit"], fields["style_strength"] = unit, strength

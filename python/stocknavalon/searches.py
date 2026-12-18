@@ -244,6 +244,12 @@ def main():
     parser.add_argument("--turn-ends", nargs="+", choices=["on", "off"],
                         help="turn search's end-of-turn options (SearchConfig::turnEnds); one "
                              "for both sides or one each")
+    parser.add_argument("--ismcts", nargs="+", choices=["on", "off"],
+                        help="with fog, one tree over the guesses, a guess per simulation "
+                             "(SearchConfig::ismcts); one for both sides or one each")
+    parser.add_argument("--no-tree-reuse", dest="tree_reuse", action="store_false",
+                        help="every decision searched afresh, for both sides (by default a "
+                             "decision continues the last one's tree within a turn)")
     parser.add_argument("--plan", nargs=2, metavar=("A", "B"), default=["none", "none"],
                         help="each side's forced plan: none, bridge, naval or convert")
     parser.add_argument("--style", nargs="+", metavar="none|UNIT:STRENGTH",
@@ -267,6 +273,8 @@ def main():
                         help="turn changes a turn search looks across")
     parser.add_argument("--samples", type=int, default=1,
                         help="determinized games per decision, both sides (play uses 4)")
+    parser.add_argument("--guesses", type=int, default=pe.SearchConfig().guesses,
+                        help="ISMCTS: the guesses drawn per decision, both sides")
     parser.add_argument("--evaluations", type=int, nargs="+",
                         help="the budget in network evaluations a decision: one for both "
                              "sides, or one each")
@@ -324,6 +332,9 @@ def main():
         for k, e in enumerate(per_side(args.turn_ends, 2, "--turn-ends")):
             if e is not None:
                 changes[k]["turn_ends"] = e == "on"
+        for k, i in enumerate(per_side(args.ismcts, 2, "--ismcts")):
+            if i is not None:
+                changes[k]["ismcts"] = i == "on"
         # one match; --simulations doesn't apply
         args.simulations = [max(args.side_simulations)]
     else:
@@ -358,6 +369,10 @@ def main():
             if e is not None:
                 changes[k]["turn_ends"] = e == "on"
                 parts[k].append(f"end-of-turn options {e}")
+        for k, i in enumerate(per_side(args.ismcts, 2, "--ismcts")):
+            if i is not None:
+                changes[k]["ismcts"] = i == "on"
+                parts[k].append(f"ISMCTS {i}")
         for k in (0, 1):
             if args.candidates:
                 changes[k]["gumbel_candidates"] = args.candidates[k]
@@ -405,7 +420,8 @@ def main():
         # a side with its own budget has it in its changes
         args.simulations = [max(evaluations)]
     for simulations in args.simulations:
-        shared = pe.search_config(simulations=simulations, samples=args.samples, gumbel=True,
+        shared = pe.search_config(simulations=simulations, samples=args.samples,
+                                  guesses=args.guesses, gumbel=True,
                                   gumbel_candidates=args.gumbel_candidates,
                                   score_utility=args.score_utility[0],
                                   win_sooner=args.win_sooner[0],
@@ -424,7 +440,7 @@ def main():
                                      [pe.TechType[t.upper()] for t in args.ban_b]),
                        plan_when_ahead=args.plan_when_ahead,
                        map_types=[pe.MapType.__members__[m] for m in args.map_types or []],
-                       keep=records, progress=show_progress, progress_seconds=10)
+                       tree_reuse=args.tree_reuse, keep=records, progress=show_progress, progress_seconds=10)
         clear_progress()
         won, lost = result["captures"], result["was_captured"]
         decided = won + lost
@@ -463,12 +479,18 @@ def main():
                 f"the first on turn {made[k][2]:.1f}"
                 for k, name in enumerate(names)), flush=True)
         for side, (name, d) in enumerate(zip(names, result["depth"])):
+            again = (f" ({100 * d['reevaluations'] / max(1, d['evaluations']):.0f}% of them a "
+                     f"node again in another view; {100 * d['doubted_steps'] / max(1, d['steps']):.0f}% "
+                     f"of steps at a node with doubted priors)" if d.get("reevaluations") else "")
             hits = (f"{100 * d['transposition_hits']:.0f}% of new positions already in the "
                     f"tree; " if d.get("merged") else "")
             print(f"  {name}: mean depth {d['mean_depth']:.2f} moves, "
                   f"{100 * d['reached_opponent']:.0f}% of simulations reached the "
                   f"opponent's turn, {d['mean_turns']:.2f} turns ahead on average; {hits}"
-                  f"{d['evaluations'] / max(1, decisions[side]):.0f} evaluations a decision; "
+                  f"{d['evaluations'] / max(1, decisions[side]):.0f} evaluations a decision{again}, "
+                  f"{1000 * d['search_seconds'] / max(1, decisions[side]):.0f} ms of search "
+                  f"CPU (drawing {1000 * d['draw_seconds'] / max(1, decisions[side]):.1f} ms, "
+                  f"the network not counted); "
                   f"a village or ruin in reach left in {100 * untaken[side]:.0f}% of turns; "
                   f"{attacks[side][0]:.1f} bridges and {attacks[side][1]:.1f} ports a game, "
                   f"first attack turn {attacks[side][2]:.1f}; at its turns' ends "

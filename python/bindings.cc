@@ -796,6 +796,11 @@ void bindConfigs(nb::module_ &m) {
         .def_rw("turn_ends", &SearchConfig::turnEnds,
                 "turn search: the ends of turns lines found, options beside a node's commands "
                 "past commandVisits (notes/design.md section 12)")
+        .def_rw("ismcts", &SearchConfig::ismcts,
+                "with fog, one tree over a pool of `guesses`, a guess per simulation, for the "
+                "budget of the trees it replaces (notes/design.md section 2)")
+        .def_rw("guesses", &SearchConfig::guesses,
+                "ISMCTS: the guesses drawn per decision, cycled over its simulations")
         .def_rw("backup", &SearchConfig::backup,
                 "how a node's value comes from its children's (Backup)");
     m.def("regularized_policy", &regularizedPolicy, "prior"_a, "q"_a, "lambda_"_a,
@@ -1211,6 +1216,10 @@ void bindSearch(nb::module_ &m) {
                     side["evaluations"] = d.evaluations;
                     side["merged"] = d.merged;
                     side["made"] = d.made;
+                    side["search_seconds"] = static_cast<double>(d.searchNanos) * 1e-9;
+                    side["draw_seconds"] = static_cast<double>(d.drawNanos) * 1e-9;
+                    side["reevaluations"] = d.reevaluations;
+                    side["doubted_steps"] = d.doubtedSteps;
                     side["transposition_hits"] =
                         d.merged + d.made ? static_cast<double>(d.merged) / (d.merged + d.made) : 0.0;
                     out.append(side);
@@ -1222,7 +1231,10 @@ void bindSearch(nb::module_ &m) {
             "opponent's turn, their mean turn changes (turn search reaches "
             "further), the network evaluations asked for, and with transpositions "
             "the positions found already in the tree (merged) and new (made), "
-            "with merged's share as transposition_hits.")
+            "with merged's share as transposition_hits, and the searches' own CPU "
+            "time (search_seconds, not the network's; draw_seconds of it drawing "
+            "determinizations), and with ISMCTS the evaluations of a node in another "
+            "view (reevaluations, of evaluations).")
         .def_prop_ro("finished_games", &SelfPlaySession::finishedGames)
         .def(
             "pending_inputs",

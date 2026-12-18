@@ -2,7 +2,9 @@
 #include "profile.h"
 #include "view.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <map>
 #include <numeric>
@@ -165,18 +167,35 @@ Command SearchResult::choose(double temperature, std::mt19937_64 &rng) const {
     return moves[pick(rng)];
 }
 
+namespace {
+// adds the time from its making to its end to `out` (DepthStats' timings)
+struct Stopwatch {
+    std::int64_t &out;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~Stopwatch() {
+        out += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now() - start)
+                   .count();
+    }
+};
+} // namespace
+
 BatchedSearch::BatchedSearch(const std::vector<const Game *> &gameList,
                              const std::vector<Beliefs> &beliefs,
                              const SearchConfig &config, std::uint64_t seed)
     : config(config), games(static_cast<int>(gameList.size())) {
+    Stopwatch watch{depthStats.searchNanos};
     std::mt19937_64 seeds(seed);
-    // Beyond the player's own turn, the opponent's stars and techs matter,
-    // so their score has to be matched too
-    Detail detail = config.horizon > 0 ? Detail::EVERYTHING : Detail::TILES_AND_UNITS;
     unsampled.assign(games, 0);
     drawn.assign(games, {});
+    if (informationSets()) {
+        // one tree for the budget of the trees it replaces
+        this->config.simulations *= std::max(1, config.samples);
+        beliefsOf = beliefs;
+    }
     for (int i = 0; i < games; i++) {
         const Game &real = *gameList[i];
+        std::vector<Game> guesses;
         if (config.fullInformation) {
             // the real game, but not its future dice
             Game copy = real;
@@ -189,25 +208,32 @@ BatchedSearch::BatchedSearch(const std::vector<const Game *> &gameList,
             trees.push_back(std::move(tree));
             continue;
         }
-        for (int k = 0; k < config.samples; k++) {
-            std::uint64_t s = seeds();
-            std::optional<Game> sample = determinize(
-                real, real.currentPlayer, beliefs.at(i), s, detail,
-                config.determinizeTries, &drawn[i]);
-            if (!sample && detail == Detail::EVERYTHING) {
-                // no sample matched their score: the tiles and units at least
-                sample = determinize(real, real.currentPlayer, beliefs.at(i), s,
-                                     Detail::TILES_AND_UNITS,
-                                     config.determinizeTries, &drawn[i]);
-            }
+        const int draws = informationSets() ? std::max(1, config.guesses) : config.samples;
+        for (int k = 0; k < draws; k++) {
+            std::optional<Game> sample = drawGuess(i, real, beliefs.at(i), seeds());
             if (!sample) {
                 unsampled[i]++;
+                continue;
+            }
+            if (informationSets()) {
+                guesses.push_back(std::move(*sample));
                 continue;
             }
             Tree tree{.game = i, .rng = std::mt19937_64(seeds())};
             tree.nodes.reserve(config.simulations + 2);
             LegalMoves legal(*sample);
             addRoot(tree, makeNode(std::move(*sample), legal, 0));
+            trees.push_back(std::move(tree));
+        }
+        if (!guesses.empty()) {
+            // ISMCTS: the root from the first guess, its moves the real
+            // game's, the simulations over all the guesses
+            Tree tree{.game = i, .rng = std::mt19937_64(seeds())};
+            tree.nodes.reserve(this->config.simulations + 2);
+            LegalMoves legal(guesses[0]);
+            addRoot(tree, makeNode(guesses[0], legal, 0));
+            tree.guesses = std::move(guesses);
+            matchRoot(tree, real);
             trees.push_back(std::move(tree));
         }
     }
@@ -217,9 +243,89 @@ BatchedSearch::BatchedSearch(const std::vector<const Game *> &gameList,
     }
 }
 
+std::optional<Game> BatchedSearch::drawGuess(int i, const Game &real, const Beliefs &beliefs,
+                                             std::uint64_t seed) {
+    Stopwatch watch{depthStats.drawNanos};
+    // Beyond the player's own turn, the opponent's stars and techs matter,
+    // so their score has to be matched too
+    Detail detail = config.horizon > 0 ? Detail::EVERYTHING : Detail::TILES_AND_UNITS;
+    std::optional<Game> sample = determinize(real, real.currentPlayer, beliefs, seed, detail,
+                                             config.determinizeTries, &drawn[i]);
+    if (!sample && detail == Detail::EVERYTHING) {
+        // no sample matched their score: the tiles and units at least
+        sample = determinize(real, real.currentPlayer, beliefs, seed, Detail::TILES_AND_UNITS,
+                             config.determinizeTries, &drawn[i]);
+    }
+    return sample;
+}
+
+void BatchedSearch::addMove(Node &node, const Command &move, float prior) {
+    node.moves.push_back(move);
+    node.prior.push_back(prior);
+    node.visits.push_back(0);
+    node.total.push_back(0);
+    node.utilityTotal.push_back(0);
+    node.child.push_back(-1);
+    if (!node.available.empty()) {
+        node.available.push_back(0);
+    }
+}
+
+void BatchedSearch::matchRoot(Tree &tree, const Game &real) {
+    Node &root = tree.nodes[0];
+    if (root.terminal || root.atHorizon) {
+        return;
+    }
+    tree.realMoves.clear();
+    float least = 1.0f;
+    for (float p : root.prior) {
+        least = std::min(least, p);
+    }
+    const LegalMoves legal(real);
+    for (const Command &c : legal.commands()) {
+        if (c.type == CommandTypes::RESIGN || c.type == CommandTypes::STAY) {
+            continue;
+        }
+        tree.realMoves.push_back(c);
+        if (std::find(root.moves.begin(), root.moves.end(), c) == root.moves.end()) {
+            // before its evaluation, an even prior as makeNode's (the
+            // evaluation then gives it one)
+            addMove(root, c, root.evaluated ? least / 2 : 0.0f);
+        }
+    }
+    if (!root.evaluated) {
+        root.prior.assign(root.moves.size(), 1.0f / static_cast<float>(root.moves.size()));
+    }
+}
+
+bool BatchedSearch::rootLegal(const Tree &tree, int a) const {
+    return tree.realMoves.empty() ||
+           std::find(tree.realMoves.begin(), tree.realMoves.end(), tree.nodes[0].moves[a]) !=
+               tree.realMoves.end();
+}
+
+bool BatchedSearch::mergeKey(const Tree &tree, const Game &game, int crossed, int turnCommands,
+                             std::uint64_t &key) const {
+    if (!merging()) {
+        return false;
+    }
+    if (!informationSets()) {
+        key = game.positionHash();
+        return true;
+    }
+    // the searcher: the root's player (the root itself when it's the first)
+    const int searcher = tree.nodes.empty() ? game.currentPlayer : tree.nodes[0].toMove;
+    if (game.currentPlayer != searcher) {
+        return false;
+    }
+    key = viewHash(makeView(game, searcher)) ^
+          (static_cast<std::uint64_t>(crossed) * 0x9e3779b97f4a7c15ULL +
+           static_cast<std::uint64_t>(turnCommands) * 0xbf58476d1ce4e5b9ULL);
+    return true;
+}
+
 void BatchedSearch::addRoot(Tree &tree, Node root) {
-    if (merging()) {
-        root.hash = root.game.positionHash();
+    if (mergeKey(tree, root.game, root.crossed, root.turnCommands, root.hash)) {
         tree.positions[root.hash] = 0;
     }
     tree.nodes.push_back(std::move(root));
@@ -277,12 +383,34 @@ bool BatchedSearch::descend(Tree &tree) {
         } else {
             tree.path.clear();
             tree.chosenEnds.clear();
+            if (informationSets() && !tree.guesses.empty()) {
+                // a new simulation, the next guess
+                tree.simGuess = static_cast<int>(tree.nextGuess++ % tree.guesses.size());
+                tree.sim = tree.guesses[tree.simGuess];
+                tree.simLegal.emplace(*tree.sim);
+            }
         }
         while (true) {
             Node &node = tree.nodes[n];
+            if (tree.sim && tree.sim->gameOver() && !node.terminal) {
+                // over in this guess, not in the node's own: this guess's result
+                const float v = tree.sim->winner == node.toMove ? 1.0f : -1.0f;
+                noteLeaf(tree, n);
+                backup(tree, n, v, utilityOf(v, v, 0));
+                tree.simulations++;
+                break;
+            }
             if (!node.evaluated) {
                 tree.waiting = n;
                 return true;
+            }
+            if (tree.sim && !node.terminal) {
+                node.passes++;
+                if (wantsView(tree, n)) {
+                    tree.waiting = n;
+                    tree.reevaluating = true;
+                    return true;
+                }
             }
             if (node.terminal || node.atHorizon || node.moves.empty()) {
                 noteLeaf(tree, n);
@@ -291,14 +419,53 @@ bool BatchedSearch::descend(Tree &tree) {
                 break;
             }
             int best = 0;
+            // with ISMCTS, the moves this simulation's guess allows
+            const std::vector<char> ok =
+                tree.sim ? availableMoves(tree, n) : std::vector<char>(node.moves.size(), 1);
+            const double doubt = tree.sim ? priorDoubt(node) : 0.0;
+            depthStats.doubtedSteps += doubt > 0;
+            auto firstAllowed = [&](int a) {
+                if (ok[a]) {
+                    return a;
+                }
+                // the most likely move the guess allows
+                int pick = -1;
+                for (std::size_t b = 0; b < node.moves.size(); b++) {
+                    if (ok[b] && (pick < 0 || node.prior[b] > node.prior[pick])) {
+                        pick = static_cast<int>(b);
+                    }
+                }
+                return pick;
+            };
             if (policyPicks(node, n)) {
-                best = policyMove(tree, n);
+                // (priors from a world this guess isn't: drawn from them
+                // shrunk, not the likeliest)
+                best = doubt > 0 ? sampleMove(tree, node, &ok, doubt) : policyMove(tree, n, &ok);
+                best = best >= 0 ? firstAllowed(best) : -1;
             } else if (n == 0 && config.gumbel) {
                 best = gumbelRootMove(tree);
+                if (!ok[best]) {
+                    // a candidate this guess doesn't allow: the least visited
+                    // one it does, or else its most likely move
+                    int pick = -1;
+                    for (int a : tree.remaining) {
+                        if (ok[a] && (pick < 0 || node.visits[a] < node.visits[pick])) {
+                            pick = a;
+                        }
+                    }
+                    best = pick >= 0 ? pick : firstAllowed(best);
+                }
             } else {
                 // PUCT: the most promising move, balancing value and prior
+                // (with ISMCTS, its exploration over the simulations it was
+                // a candidate in)
                 double scale = config.exploration *
                                std::sqrt(std::max(1, node.parentVisits));
+                auto scaleOf = [&](std::size_t a) {
+                    return tree.sim ? config.exploration *
+                                          std::sqrt(std::max(1, node.available[a]))
+                                    : scale;
+                };
                 // what a move not tried yet counts as: the node's value so far
                 // (its own evaluation and everything backed up through it),
                 // less a reduction growing with the prior already explored
@@ -321,13 +488,18 @@ bool BatchedSearch::descend(Tree &tree) {
                     endPriors(tree, node, share, endPrior);
                 }
                 double bestScore = -1e9;
+                best = -1;
                 for (std::size_t a = 0; a < node.moves.size(); a++) {
+                    if (!ok[a]) {
+                        continue;
+                    }
                     double q = node.visits[a]
                                    ? edgeUtility(tree, node, static_cast<int>(a))
                                : config.firstPlayUrgency ? untried
                                                          : 0.0;
-                    double prior = node.prior[a] * (ends ? 1 - share[a] : 1.0);
-                    double u = scale * prior / (1 + node.visits[a]);
+                    double prior = (doubt > 0 ? shrunkPrior(node, a, doubt) : node.prior[a]) *
+                                   (ends ? 1 - share[a] : 1.0);
+                    double u = scaleOf(a) * prior / (1 + node.visits[a]);
                     if (q + u > bestScore) {
                         bestScore = q + u;
                         best = static_cast<int>(a);
@@ -335,6 +507,10 @@ bool BatchedSearch::descend(Tree &tree) {
                 }
                 int chosenEnd = -1;
                 for (std::size_t i = 0; ends && i < node.ends.size(); i++) {
+                    const Line &line = tree.lines[node.ends[i].line];
+                    if (!ok[line.steps[node.ends[i].step].second]) {
+                        continue;  // its first move isn't allowed in this guess
+                    }
                     double q = endUtility(tree, node, node.ends[i]);
                     double u = scale * endPrior[i] / (1 + node.ends[i].visits);
                     if (q + u > bestScore) {
@@ -345,41 +521,69 @@ bool BatchedSearch::descend(Tree &tree) {
                 if (chosenEnd >= 0) {
                     // the end of a turn found before: its line replayed from
                     // here, and the simulation goes on from where it ends
+                    // (with ISMCTS, from where this guess stops allowing it)
                     const Line &line = tree.lines[node.ends[chosenEnd].line];
+                    tree.chosenEnds.push_back({n, chosenEnd});
+                    int at = line.end;
                     for (std::size_t k = node.ends[chosenEnd].step; k < line.steps.size(); k++) {
+                        auto [sn, sa] = line.steps[k];
+                        if (tree.sim && !simulationAllows(tree, sn, sa)) {
+                            at = sn;
+                            break;
+                        }
+                        if (tree.sim) {
+                            playInSimulation(tree, sn, sa);
+                        }
                         tree.path.push_back(line.steps[k]);
                     }
-                    tree.chosenEnds.push_back({n, chosenEnd});
-                    n = line.end;
+                    n = at;
                     continue;
                 }
+                if (best < 0) {
+                    best = firstAllowed(0);
+                }
             }
-            if (node.child[best] < 0) {
+            if (best < 0) {
+                // (a guess allowing none of the node's moves: none of its own
+                // either, or availableMoves would have added them)
+                noteLeaf(tree, n);
+                backup(tree, n, node.value, node.utility);
+                tree.simulations++;
+                break;
+            }
+            if (tree.sim) {
+                playInSimulation(tree, n, best);
+            }
+            if (tree.nodes[n].child[best] < 0) {
                 profiling::Timer nodeTimer(profiling::NEW_NODE);
                 profiling::Laps laps;
-                Game game = node.game;
-                LegalMoves legal = node.legal;
+                // with ISMCTS, the simulation's game, the move already played
+                Game game = tree.sim ? *tree.sim : node.game;
+                LegalMoves legal = tree.sim ? *tree.simLegal : node.legal;
                 laps.mark(profiling::NODE_COPY);
-                // the parent's game is the "before": no copy of its own
-                // (LegalMoves::apply would make one)
-                game.applyUnchecked(node.moves[best]);
-                legal.update(node.game, game);
+                if (!tree.sim) {
+                    // the parent's game is the "before": no copy of its own
+                    // (LegalMoves::apply would make one)
+                    game.applyUnchecked(node.moves[best]);
+                    legal.update(node.game, game);
+                }
                 laps.mark(profiling::NODE_APPLY);
                 // a position another order of commands already reached:
                 // that node, unless it's on this simulation's own path (no
                 // line within a turn comes back to a position, but if one
                 // did, a cycle would never end)
-                std::uint64_t hash = merging() ? game.positionHash() : 0;
-                auto known = merging() ? tree.positions.find(hash) : tree.positions.end();
+                bool newTurn = game.currentPlayer != node.toMove;
+                int crossed = node.crossed + newTurn;
+                int turnCommands = newTurn ? 0 : node.turnCommands + 1;
+                std::uint64_t hash = 0;
+                bool merges = mergeKey(tree, game, crossed, turnCommands, hash);
+                auto known = merges ? tree.positions.find(hash) : tree.positions.end();
                 if (known != tree.positions.end() && known->second != n &&
                     std::none_of(tree.path.begin(), tree.path.end(),
                                  [&](const auto &step) { return step.first == known->second; })) {
                     node.child[best] = known->second;
                     depthStats.merged++;
                 } else {
-                    bool newTurn = game.currentPlayer != node.toMove;
-                    int crossed = node.crossed + newTurn;
-                    int turnCommands = newTurn ? 0 : node.turnCommands + 1;
                     Node made = makeNode(std::move(game), std::move(legal), crossed);
                     made.hash = hash;
                     made.turnStart = newTurn;
@@ -400,7 +604,7 @@ bool BatchedSearch::descend(Tree &tree) {
                     depthStats.made++;
                     laps.mark(profiling::NODE_MAKE);
                     int index = static_cast<int>(tree.nodes.size()) - 1;
-                    if (merging()) {
+                    if (merges) {
                         tree.positions.try_emplace(hash, index);
                     }
                     tree.nodes[n].child[best] = index;
@@ -411,6 +615,66 @@ bool BatchedSearch::descend(Tree &tree) {
         }
     }
     return false;
+}
+
+void BatchedSearch::playInSimulation(Tree &tree, int n, int a) {
+    Game before = *tree.sim;
+    tree.sim->applyUnchecked(tree.nodes[n].moves[a]);
+    tree.simLegal->update(before, *tree.sim);
+}
+
+bool BatchedSearch::simulationAllows(const Tree &tree, int n, int a) const {
+    const std::vector<Command> &legal = tree.simLegal->commands();
+    return std::find(legal.begin(), legal.end(), tree.nodes[n].moves[a]) != legal.end();
+}
+
+std::vector<char> BatchedSearch::availableMoves(Tree &tree, int n) {
+    Node &node = tree.nodes[n];
+    std::vector<char> ok(node.moves.size(), 0);
+    float least = 1.0f;
+    for (float p : node.prior) {
+        least = std::min(least, p);
+    }
+    for (const Command &c : tree.simLegal->commands()) {
+        if (c.type == CommandTypes::RESIGN || c.type == CommandTypes::STAY) {
+            continue;
+        }
+        auto at = std::find(node.moves.begin(), node.moves.end(), c);
+        if (at != node.moves.end()) {
+            ok[at - node.moves.begin()] = 1;
+            continue;
+        }
+        // a move this guess allows that the node's own didn't: added, with
+        // a small prior (the network never saw it here)
+        addMove(node, c, least / 2);
+        ok.push_back(1);
+    }
+    node.available.resize(node.moves.size(), 0);
+    bool differs = false;
+    for (std::size_t a = 0; a < ok.size(); a++) {
+        node.available[a] += ok[a];
+        // one of the moves it was evaluated with missing, or one it wasn't
+        differs = differs || (a < node.baseMoves) != (ok[a] != 0);
+    }
+    if (tree.simGuess >= 0 && tree.simGuess < 64) {
+        const std::uint64_t bit = std::uint64_t{1} << tree.simGuess;
+        if (!(node.guessesPassed & bit)) {
+            node.guessesPassed |= bit;
+            if (differs) {
+                node.guessesOff |= bit;
+            }
+        }
+    }
+    return ok;
+}
+
+double BatchedSearch::priorDoubt(const Node &node) {
+    const int passed = std::popcount(node.guessesPassed);
+    return passed ? static_cast<double>(std::popcount(node.guessesOff)) / passed : 0.0;
+}
+
+double BatchedSearch::shrunkPrior(const Node &node, std::size_t a, double doubt) {
+    return (1 - doubt) * node.prior[a] + doubt / static_cast<double>(node.moves.size());
 }
 
 bool BatchedSearch::budgetLeft(const Tree &tree) const {
@@ -451,34 +715,45 @@ bool BatchedSearch::carriesOn(const Node &node, int n) const {
            !node.atHorizon && !node.moves.empty();
 }
 
-int BatchedSearch::policyMove(Tree &tree, int n) {
+int BatchedSearch::policyMove(Tree &tree, int n, const std::vector<char> *ok) {
     const Node &node = tree.nodes[n];
+    auto allowed = [&](std::size_t a) { return !ok || (*ok)[a]; };
     if (node.turnCommands >= config.maxTurnCommands) {
         // long enough
         for (std::size_t a = 0; a < node.moves.size(); a++) {
-            if (node.moves[a].type == CommandTypes::ENDTURN) {
+            if (node.moves[a].type == CommandTypes::ENDTURN && allowed(a)) {
                 return static_cast<int>(a);
             }
         }
     }
     if (config.replies == SearchConfig::Replies::SAMPLED ||
         (config.replies == SearchConfig::Replies::LIKELY_FIRST && node.parentVisits > 0)) {
-        return sampleMove(tree, node);
+        return sampleMove(tree, node, ok);
     }
     if (node.parentVisits == 0) {
-        // the most likely
-        return static_cast<int>(std::max_element(node.prior.begin(), node.prior.end()) -
-                                node.prior.begin());
+        // the most likely (of those allowed)
+        int best = -1;
+        for (std::size_t a = 0; a < node.moves.size(); a++) {
+            if (allowed(a) && (best < 0 || node.prior[a] > node.prior[best])) {
+                best = static_cast<int>(a);
+            }
+        }
+        return best;
     }
     auto [cost, a] = cheapestDeviation(tree, node);
-    return a >= 0 ? a : sampleMove(tree, node);
+    return a >= 0 && allowed(a) ? a : sampleMove(tree, node, ok);
 }
 
-int BatchedSearch::sampleMove(Tree &tree, const Node &node) const {
+int BatchedSearch::sampleMove(Tree &tree, const Node &node, const std::vector<char> *ok,
+                              double doubt) const {
     std::vector<double> weights(node.moves.size(), 0.0);
     double sum = 0;
     for (std::size_t a = 0; a < node.moves.size(); a++) {
-        double p = std::max(0.0f, node.prior[a]);
+        if (ok && !(*ok)[a]) {
+            continue;
+        }
+        double p = std::max(0.0, doubt > 0 ? shrunkPrior(node, a, doubt)
+                                           : static_cast<double>(node.prior[a]));
         weights[a] = config.turnTemperature == 1.0 ? p : std::pow(p, 1.0 / config.turnTemperature);
         sum += weights[a];
     }
@@ -783,8 +1058,9 @@ void BatchedSearch::backup(Tree &tree, int leaf, float value, float utility) {
         // where the simulation ended, for the root move it took
         const Node &root = tree.nodes[0], &end = tree.nodes[leaf];
         if (tree.leafCounts.size() != root.moves.size()) {
-            tree.leafCounts.assign(root.moves.size(), {});
-            tree.leafValues.assign(root.moves.size(), {});
+            // (resized: with ISMCTS, root moves a guess allows are added)
+            tree.leafCounts.resize(root.moves.size(), {});
+            tree.leafValues.resize(root.moves.size(), {});
         }
         int kind = end.terminal                 ? LEAF_GAME_OVER
                    : end.crossed == 0           ? LEAF_OWN_TURN
@@ -819,9 +1095,88 @@ void BatchedSearch::backup(Tree &tree, int leaf, float value, float utility) {
     tree.path.clear();
 }
 
+bool BatchedSearch::wantsView(Tree &tree, int n) {
+    Node &node = tree.nodes[n];
+    const std::size_t k = node.views.size();
+    // a leaf at the horizon, where a simulation would end on the node's
+    // value at no cost, on every new view; others as they're reached more
+    const int needed = node.atHorizon ? 0 : static_cast<int>((k + 1) * (k + 1));
+    if (k == 0 || node.poolViews >= std::max(1, config.samples) || node.passes < needed) {
+        return false;
+    }
+    // each guess's view here is checked once (beyond 64 guesses, each time)
+    const std::uint64_t bit = tree.simGuess < 64 ? std::uint64_t{1} << tree.simGuess : 0;
+    if (node.guessesSeen & bit) {
+        return false;
+    }
+    node.guessesSeen |= bit;
+    const std::uint64_t view = viewHash(makeView(*tree.sim, node.toMove));
+    if (std::find(node.views.begin(), node.views.end(), view) != node.views.end()) {
+        return false;
+    }
+    tree.waitingView = view;
+    return true;
+}
+
+void BatchedSearch::reevaluate(Tree &tree, int n, const Evaluation &evaluation) {
+    Node &node = tree.nodes[n];
+    const float k = static_cast<float>(node.views.size());
+    node.views.push_back(tree.waitingView);
+    node.poolViews++;
+    if (tree.simGuess >= 0 && tree.simGuess < 64) {
+        node.guessesOff &= ~(std::uint64_t{1} << tree.simGuess);
+    }
+    depthStats.reevaluations++;
+    float utility = utilityOf(evaluation.value, evaluation.scoreLead, evaluation.turnsLeft);
+    if (config.styled()) {
+        int searcher = tree.nodes[0].toMove;
+        double nudge = config.styleStrength * styleProgress(*tree.sim, searcher, config.styleUnit);
+        utility += static_cast<float>(node.toMove == searcher ? nudge : -nudge);
+    }
+    node.value = (node.value * k + evaluation.value) / (k + 1);
+    node.utility = (node.utility * k + utility) / (k + 1);
+    if (std::all_of(node.visits.begin(), node.visits.end(), [](int v) { return v == 0; })) {
+        // nothing backed up from below yet: its own
+        node.backedValue = node.value;
+        node.backedUtility = node.utility;
+    }
+    if (!node.moves.empty() && evaluation.priors.size() == node.moves.size()) {
+        double sum = 0;
+        for (float p : evaluation.priors) {
+            sum += std::max(0.0f, p);
+        }
+        for (std::size_t a = 0; a < node.moves.size() && sum > 0; a++) {
+            float p = static_cast<float>(std::max(0.0f, evaluation.priors[a]) / sum);
+            node.prior[a] = (node.prior[a] * k + p) / (k + 1);
+        }
+    }
+    if (carriesOn(node, n)) {
+        tree.resume = n;
+        return;
+    }
+    // this simulation's leaf: its own guess's value
+    noteLeaf(tree, n);
+    backup(tree, n, evaluation.value, utility);
+    tree.simulations++;
+}
+
 void BatchedSearch::expand(Tree &tree, int n, const Evaluation &evaluation) {
+    if (std::exchange(tree.reevaluating, false)) {
+        reevaluate(tree, n, evaluation);
+        return;
+    }
     Node &node = tree.nodes[n];
     node.evaluated = true;
+    if (informationSets()) {
+        // the view it was evaluated in, its guess's (it was made in this
+        // simulation, or is the root, from the first guess)
+        node.views.push_back(viewHash(makeView(node.game, node.toMove)));
+        node.poolViews++;
+        node.baseMoves = node.moves.size();
+        if (tree.simGuess >= 0 && tree.simGuess < 64) {
+            node.guessesSeen |= std::uint64_t{1} << tree.simGuess;
+        }
+    }
     node.value = evaluation.value;
     node.utility = utilityOf(evaluation.value, evaluation.scoreLead, evaluation.turnsLeft);
     if (config.styled()) {
@@ -863,19 +1218,24 @@ void BatchedSearch::expand(Tree &tree, int n, const Evaluation &evaluation) {
 
 void BatchedSearch::startGumbel(Tree &tree) {
     const Node &root = tree.nodes[0];
-    std::size_t m = root.moves.size();
-    tree.gumbel.assign(m, 0);
+    const std::size_t all = root.moves.size();
+    tree.gumbel.assign(all, 0);
     if (config.rootNoise) {
-        for (std::size_t a = 0; a < m; a++) {
+        for (std::size_t a = 0; a < all; a++) {
             tree.gumbel[a] = gumbelNoise(gumbelSeeds[tree.game], root.moves[a]);
         }
     }
     // Gumbel-top-k: k moves sampled from the policy without replacement
-    std::vector<int> order(m);
+    std::vector<int> order(all);
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
         return tree.gumbel[a] + logit(root.prior[a]) > tree.gumbel[b] + logit(root.prior[b]);
     });
+    // only moves legal in the real game (ISMCTS) are candidates: the rest
+    // go last, out of reach
+    std::stable_partition(order.begin(), order.end(), [&](int a) { return rootLegal(tree, a); });
+    const std::size_t m = static_cast<std::size_t>(
+        std::count_if(order.begin(), order.end(), [&](int a) { return rootLegal(tree, a); }));
     // no more than the simulations left can visit (the root's own
     // evaluation, if not done yet, is one of them)
     int left = simulationsLeft(tree) - (root.evaluated && tree.simulations == 0);
@@ -885,9 +1245,10 @@ void BatchedSearch::startGumbel(Tree &tree) {
     std::size_t explore = config.exploreCandidates > 0 && k > 1 && m > k
                               ? std::min<std::size_t>(config.exploreCandidates, k - 1)
                               : 0;
-    tree.exploring.assign(m, 0);
+    tree.exploring.assign(all, 0);
     if (explore > 0) {
-        std::vector<int> rest(order.begin() + static_cast<std::ptrdiff_t>(k - explore), order.end());
+        std::vector<int> rest(order.begin() + static_cast<std::ptrdiff_t>(k - explore),
+                              order.begin() + static_cast<std::ptrdiff_t>(m));
         // a random order of the rest, the same for every tree of the game
         std::uint64_t seed = gumbelSeeds[tree.game] ^ 0x5bd1e9955bd1e995ULL;
         std::stable_sort(rest.begin(), rest.end(), [&](int a, int b) {
@@ -1025,10 +1386,12 @@ void BatchedSearch::restrictRoot(const std::vector<Command> &allowed) {
         root.total.assign(keep.size(), 0);
         root.utilityTotal.assign(keep.size(), 0);
         root.child.assign(keep.size(), -1);
+        root.available.clear();
     }
 }
 
 bool BatchedSearch::reuse(const Command &played, const SearchConfig &next) {
+    Stopwatch watch{depthStats.searchNanos};
     // no trees (no determinized game matched what the player knows): nothing
     // to continue
     if (games != 1 || !done() || trees.empty()) {
@@ -1054,6 +1417,9 @@ bool BatchedSearch::reuse(const Command &played, const SearchConfig &next) {
         roots.push_back(child);
     }
     config = next;
+    if (informationSets()) {
+        config.simulations *= std::max(1, config.samples);
+    }
     if (config.gumbel) {
         // a new decision, new noise
         gumbelSeeds[0] = trees[0].rng();
@@ -1123,8 +1489,18 @@ bool BatchedSearch::reuse(const Command &played, const SearchConfig &next) {
         tree.lines = std::move(lines);
         tree.chosenEnds.clear();
         tree.positions.clear();
+        // ISMCTS: the guesses are drawn again (redrawGuesses)
+        tree.guesses.clear();
+        tree.nextGuess = 0;
+        tree.sim.reset();
+        tree.simLegal.reset();
+        tree.realMoves.clear();
         if (merging()) {
             for (std::size_t k = 0; k < tree.nodes.size(); k++) {
+                // (with ISMCTS, the opponent's nodes don't merge)
+                if (informationSets() && tree.nodes[k].toMove != tree.nodes[0].toMove) {
+                    continue;
+                }
                 tree.positions.try_emplace(tree.nodes[k].hash, static_cast<int>(k));
             }
         }
@@ -1138,6 +1514,7 @@ bool BatchedSearch::reuse(const Command &played, const SearchConfig &next) {
         tree.resume = -1;
         tree.path.clear();
         tree.waiting = -1;
+        tree.reevaluating = false;
         tree.remaining.clear();
         if (config.gumbel) {
             if (!tree.nodes[0].moves.empty()) {
@@ -1198,6 +1575,7 @@ bool BatchedSearch::done() const {
 }
 
 const std::vector<EvalRequest> &BatchedSearch::pending() {
+    Stopwatch watch{depthStats.searchNanos};
     requests.clear();
     requestTree.clear();
     for (std::size_t i = 0; i < trees.size(); i++) {
@@ -1206,14 +1584,16 @@ const std::vector<EvalRequest> &BatchedSearch::pending() {
             continue;
         }
         const Node &node = tree.nodes[tree.waiting];
-        requests.push_back({&node.game, node.toMove, node.atHorizon ? nullptr : &node.moves,
-                            config.fullInformation});
+        // (evaluated again: in the simulation's guess)
+        requests.push_back({tree.reevaluating ? &*tree.sim : &node.game, node.toMove,
+                            node.atHorizon ? nullptr : &node.moves, config.fullInformation});
         requestTree.push_back(static_cast<int>(i));
     }
     return requests;
 }
 
 void BatchedSearch::submit(const std::vector<Evaluation> &results) {
+    Stopwatch watch{depthStats.searchNanos};
     for (std::size_t i = 0; i < requestTree.size() && i < results.size(); i++) {
         Tree &tree = trees[requestTree[i]];
         tree.evaluations++;
@@ -1251,6 +1631,9 @@ SearchResult BatchedSearch::result(int game) const {
         rootUtility += root.utility;
         const std::vector<double> rootUtilities = rootUtilityTotals(tree);
         for (std::size_t a = 0; a < root.moves.size(); a++) {
+            if (!rootLegal(tree, static_cast<int>(a))) {
+                continue;
+            }
             auto [it, added] = index.try_emplace(root.moves[a], out.moves.size());
             if (added) {
                 out.moves.push_back(root.moves[a]);
@@ -1424,19 +1807,76 @@ SearchResult search(const Game &game, const Beliefs &beliefs,
     return batched.result(0);
 }
 
-bool sameView(const BatchedSearch &search, const Game &real, bool fullInformation) {
-    EncodingConfig config{.mapSize = real.size,
-                          .players = static_cast<int>(real.players.size())};
-    const std::size_t planes = planeCount(config) * real.size * real.size,
-                      globals = globalCount(config);
-    std::vector<float> realPlanes(planes), realGlobals(globals), planesOf(planes),
-        globalsOf(globals);
-    encodeState(real, real.currentPlayer, config, realPlanes.data(), realGlobals.data(),
-                fullInformation);
+namespace {
+
+// whether the player to move sees `game` exactly as the real game
+class ViewMatch {
+  public:
+    ViewMatch(const Game &real, bool fullInformation)
+        : config{.mapSize = real.size, .players = static_cast<int>(real.players.size())},
+          player(real.currentPlayer), full(fullInformation),
+          realPlanes(planeCount(config) * real.size * real.size),
+          realGlobals(globalCount(config)), planes(realPlanes.size()),
+          globals(realGlobals.size()) {
+        encodeState(real, player, config, realPlanes.data(), realGlobals.data(), full);
+    }
+    bool operator()(const Game &game) {
+        encodeState(game, player, config, planes.data(), globals.data(), full);
+        return planes == realPlanes && globals == realGlobals;
+    }
+
+  private:
+    EncodingConfig config;
+    int player;
+    bool full;
+    std::vector<float> realPlanes, realGlobals, planes, globals;
+};
+
+}  // namespace
+
+int BatchedSearch::redrawGuesses(const Game &real) {
+    Stopwatch watch{depthStats.searchNanos};
+    if (!informationSets() || trees.empty()) {
+        return -1;
+    }
+    int count = 0;
+    for (Tree &tree : trees) {
+        tree.guesses.clear();
+        for (int k = 0; k < std::max(1, config.guesses); k++) {
+            std::optional<Game> guess =
+                drawGuess(tree.game, real, beliefsOf.at(tree.game), tree.rng());
+            if (guess) {
+                tree.guesses.push_back(std::move(*guess));
+            }
+        }
+        tree.nextGuess = 0;
+        count += static_cast<int>(tree.guesses.size());
+        // a new pool: its guesses' views are checked afresh
+        for (Node &node : tree.nodes) {
+            node.guessesSeen = 0;
+            node.poolViews = 0;
+            node.guessesPassed = node.guessesOff = 0;
+        }
+        matchRoot(tree, real);
+        // the candidates again, from the real game's moves
+        tree.remaining.clear();
+        if (config.gumbel && !tree.nodes[0].moves.empty()) {
+            startGumbel(tree);
+        }
+    }
+    return count;
+}
+
+bool sameView(BatchedSearch &search, const Game &real, bool fullInformation) {
+    int drawn = search.redrawGuesses(real);
+    if (drawn >= 0) {
+        // ISMCTS: the tree goes on whatever the move showed, with guesses
+        // drawn afresh from the real game
+        return drawn > 0;
+    }
+    ViewMatch same(real, fullInformation);
     for (int t = 0; t < search.treeCount(); t++) {
-        encodeState(search.rootGame(t), real.currentPlayer, config, planesOf.data(),
-                    globalsOf.data(), fullInformation);
-        if (planesOf != realPlanes || globalsOf != realGlobals) {
+        if (!same(search.rootGame(t))) {
             return false;
         }
     }

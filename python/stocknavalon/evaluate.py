@@ -99,6 +99,7 @@ def match(model: Network, opponent, encoding: pe.Encoding, device: torch.device,
           map_types: list | None = None, map_sizes: list[int] | None = None,
           gift_turns: tuple[int, int] = (-1, -1),
           banned_techs: tuple[list, list] = ([], []),
+          tree_reuse: bool = True,
           keep: list[pe.GameRecord] | None = None) -> dict[str, Any]:
     """`model` (side 0) against `opponent` (side 1): another Network, or
     "score" or "random". Both search with `search` (by default 50 simulations
@@ -116,7 +117,8 @@ def match(model: Network, opponent, encoding: pe.Encoding, device: torch.device,
     their sizes (by default the config's; `encoding` must fit the largest).
     `gift_turns` gives a styled side its unit's tech path from that turn
     (SelfPlayConfig::sideGiftTurns; -1: none). `banned_techs` per side, the
-    techs it may not research (pe.TechType). With `sessions`
+    techs it may not research (pe.TechType). `tree_reuse` off starts every
+    decision's search afresh (SelfPlayConfig::treeReuse). With `sessions`
     2, the games are split between two sessions taking turns, so the CPU and
     the GPU overlap as in self-play (the same games for a seed); one by
     default: with a network per side that's four small batches a round
@@ -145,7 +147,7 @@ def match(model: Network, opponent, encoding: pe.Encoding, device: torch.device,
         peace_treaties=peace_treaties, threads=threads, train_sides=list(train_sides),
         side_plans=list(plans), plan_turns=plan_turns, map_types=list(map_types or []),
         map_sizes=list(map_sizes or []), side_gift_turns=list(gift_turns),
-        side_banned_techs=[list(b) for b in banned_techs],
+        side_banned_techs=[list(b) for b in banned_techs], tree_reuse=tree_reuse,
         plan_when_ahead=float("nan") if plan_when_ahead is None else plan_when_ahead)
     # with two sessions, the games split so they're the same as one
     # session's
@@ -213,7 +215,12 @@ def combined_depth(stats: list[list[dict[str, float]]]) -> list[dict[str, float]
         side = {"simulations": simulations,
                 "evaluations": sum(d["evaluations"] for d in sides),
                 "merged": sum(d.get("merged", 0) for d in sides),
-                "made": sum(d.get("made", 0) for d in sides)}
+                "made": sum(d.get("made", 0) for d in sides),
+                "search_seconds": sum(d.get("search_seconds", 0.0) for d in sides),
+                "draw_seconds": sum(d.get("draw_seconds", 0.0) for d in sides),
+                "reevaluations": sum(d.get("reevaluations", 0) for d in sides),
+                "doubted_steps": sum(d.get("doubted_steps", 0) for d in sides),
+                "steps": sum(d["mean_depth"] * d["simulations"] for d in sides)}
         for key in ("mean_depth", "reached_opponent", "mean_turns"):
             side[key] = (sum(d[key] * d["simulations"] for d in sides) / simulations
                          if simulations else 0.0)

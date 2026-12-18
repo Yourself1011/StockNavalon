@@ -172,6 +172,22 @@ struct SearchConfig {
     // commandVisits of it, split by their lines' geometric-mean priors after
     // it; the command keeps the rest.
     bool turnEnds = false;
+    // ISMCTS (notes/design.md section 2, "The plan"), with fog: one tree per
+    // decision instead of one per sample, and each simulation plays a guess
+    // of its own from a pool of `guesses` determinizations drawn for the
+    // decision, in turn. A node is the position as its player knows it after
+    // its line of commands; a simulation applies each command to its own
+    // guess's game as it walks, and only the moves legal in that game are
+    // candidates. Each move counts how often it was a candidate, which takes
+    // the place of the node's visits in PUCT's exploration term. A node's
+    // priors come from the guess of the simulation that made it; a move a
+    // later guess allows is added with a small prior. The root's moves are
+    // the real game's legal ones. The tree's budget is `simulations` x
+    // `samples`, the same as the trees it replaces. With transpositions,
+    // the searcher's own nodes merge by what they see (viewHash), the
+    // opponent's don't merge. Without fog, the search is as before.
+    bool ismcts = false;
+    int guesses = 16;
 };
 
 // The policy PUCT approximately heads toward (Grill et al. 2020, "Monte-Carlo
@@ -302,6 +318,11 @@ class BatchedSearch {
     // checks the new roots against the real game (rootGame).
     bool reuse(const Command &played, const SearchConfig &next);
     int treeCount() const { return static_cast<int>(trees.size()); }
+    // ISMCTS (SearchConfig::ismcts), after reuse: a new pool of guesses drawn
+    // from the real game after the command played (with the decision's
+    // beliefs), and the root's moves matched to its legal ones; how many
+    // guesses were drawn, or -1 for a search without guesses
+    int redrawGuesses(const Game &real);
     // Turn search: the turns below the root move's child, each its commands
     // to the end of that turn (after End Turn, the opponent's replies), in
     // the order first played out; empty if the child has none
@@ -318,6 +339,13 @@ class BatchedSearch {
         // with transpositions: positions reached that the tree already had
         // (merged into their node) and new ones (a node made)
         std::int64_t merged = 0, made = 0;
+        // the search's own CPU time (not the network's), in nanoseconds:
+        // all of it, and the determinizations drawn within it
+        std::int64_t searchNanos = 0, drawNanos = 0;
+        // ISMCTS: evaluations of a node in another view (included in
+        // evaluations), and the steps taken at a node whose priors were
+        // doubted (priorDoubt above 0)
+        std::int64_t reevaluations = 0, doubtedSteps = 0;
         DepthStats &operator+=(const DepthStats &o) {
             simulations += o.simulations;
             depth += o.depth;
@@ -326,6 +354,10 @@ class BatchedSearch {
             evaluations += o.evaluations;
             merged += o.merged;
             made += o.made;
+            searchNanos += o.searchNanos;
+            drawNanos += o.drawNanos;
+            reevaluations += o.reevaluations;
+            doubtedSteps += o.doubtedSteps;
             return *this;
         }
     };
@@ -368,6 +400,25 @@ class BatchedSearch {
         std::vector<double> total, utilityTotal;
         std::vector<int> child;
         int parentVisits = 0;
+        // ISMCTS: per move, the simulations through this node it was legal
+        // in (a candidate for)
+        std::vector<int> available;
+        // ISMCTS: the mover's views evaluated here (viewHash; value and
+        // priors are their mean), the guesses of the pool whose view here
+        // was checked (bit per guess index), and the simulations reaching it
+        std::vector<std::uint64_t> views;
+        std::uint64_t guessesSeen = 0;
+        int passes = 0;
+        // of them, those evaluated since the pool was last drawn (the cap
+        // is per pool: views from an earlier one don't hold it back)
+        int poolViews = 0;
+        // the moves it had when first evaluated (the first so many), and the
+        // guesses of the pool that reached it, and of those, the ones whose
+        // legal moves here differ from those and whose view it hasn't
+        // evaluated (bit per guess index): their share is how far its
+        // priors are doubted (priorDoubt)
+        std::size_t baseMoves = 0;
+        std::uint64_t guessesPassed = 0, guessesOff = 0;
         // turn search, SearchConfig::DISCREPANCY: the cost of the cheapest
         // command not tried yet within the turn below it (infinite if none)
         double deviation = INFINITY;
@@ -421,6 +472,19 @@ class BatchedSearch {
         // options the simulation in progress chose (node, option)
         std::vector<Line> lines;
         std::vector<std::pair<int, int>> chosenEnds;
+        // ISMCTS: the decision's guesses, the next one to play, and the
+        // simulation in progress's game and legal moves
+        std::vector<Game> guesses;
+        std::size_t nextGuess = 0;
+        std::optional<Game> sim;
+        std::optional<LegalMoves> simLegal;
+        // the simulation's guess (its index in the pool), and whether the
+        // node waiting is evaluated again in it, and its view
+        int simGuess = -1;
+        bool reevaluating = false;
+        std::uint64_t waitingView = 0;
+        // the real game's legal root moves (empty: no restriction)
+        std::vector<Command> realMoves;
     };
 
     SearchConfig config;
@@ -434,12 +498,20 @@ class BatchedSearch {
     // were turned down (for result's error)
     std::vector<int> unsampled;
     std::vector<DeterminizeStats> drawn;
+    // ISMCTS: per game, the beliefs its guesses are drawn from
+    std::vector<Beliefs> beliefsOf;
     std::vector<EvalRequest> requests;
     // the tree each request is for
     std::vector<int> requestTree;
 
     Node makeNode(Game game, LegalMoves legal, int crossed) const;
     bool merging() const { return config.transpositions; }
+    // whether a new node for `game` merges, and its key: the position hash,
+    // or with ISMCTS the searcher's view hash (with where it stands in the
+    // turns, so no line comes back to a node), and only on the searcher's
+    // turns
+    bool mergeKey(const Tree &tree, const Game &game, int crossed, int turnCommands,
+                  std::uint64_t &key) const;
     // with transpositions: a node's own average utility for its player to
     // move, its evaluation and everything backed up through it
     double meanUtility(const Node &node) const;
@@ -460,6 +532,41 @@ class BatchedSearch {
     // SearchConfig::turnEnds: the ends of the turns on the simulation's path,
     // each an option at the nodes of its turn (before backup clears the path)
     void addTurnEnds(Tree &tree, int leaf);
+    // ISMCTS: whether the search runs one tree over guesses, and its helpers:
+    // the simulation's move a played from node n (its game and legal moves
+    // follow), and which of node n's moves the simulation's game allows
+    // (adding any it allows that the node doesn't have yet, and counting
+    // them available)
+    bool informationSets() const { return config.ismcts && !config.fullInformation; }
+    void playInSimulation(Tree &tree, int n, int a);
+    // ISMCTS: whether node n, already evaluated, is evaluated again in the
+    // simulation's guess: a view of it the node hasn't evaluated, at most
+    // `samples` a node for each pool drawn; at the horizon on every new view, elsewhere the
+    // node's k-th at about k^2 simulations reaching it (notes/design.md
+    // section 2, step 1b)
+    bool wantsView(Tree &tree, int n);
+    // its evaluation folded into the node's means, and backed up as this
+    // simulation's leaf (or carried on from, within a turn)
+    void reevaluate(Tree &tree, int n, const Evaluation &evaluation);
+    // ISMCTS: how far a node's priors are doubted, in [0, 1]: the share of
+    // the guesses reaching it whose legal moves differ from those it was
+    // evaluated with, in a view it hasn't evaluated. Its priors are then
+    // mixed with an even prior by that share (shrunkPrior), and the policy
+    // samples its pick from them instead of taking the likeliest: a prior
+    // from one world can't shut out a move another world allows
+    static double priorDoubt(const Node &node);
+    static double shrunkPrior(const Node &node, std::size_t a, double doubt);
+    // a determinization for game i's search (std::nullopt if none matched)
+    std::optional<Game> drawGuess(int i, const Game &real, const Beliefs &beliefs,
+                                  std::uint64_t seed);
+    // the tree's root moves matched to the real game's legal ones: the
+    // missing added, the rest left out of the decision (rootLegal)
+    void matchRoot(Tree &tree, const Game &real);
+    bool rootLegal(const Tree &tree, int a) const;
+    // a move added to a node after its evaluation, with this prior
+    static void addMove(Node &node, const Command &move, float prior);
+    bool simulationAllows(const Tree &tree, int n, int a) const;
+    std::vector<char> availableMoves(Tree &tree, int n);
     // a node's end-of-turn options' priors: per move, the share of its prior
     // the ends found through it hold, and per option its prior
     void endPriors(const Tree &tree, const Node &node, std::vector<double> &share,
@@ -477,12 +584,15 @@ class BatchedSearch {
     // root, fewer than commandVisits simulations through it), and which one
     // (SearchConfig::replies)
     bool policyPicks(const Node &node, int n) const;
-    int policyMove(Tree &tree, int n);
+    // (with ISMCTS, among the moves `ok` allows; -1 if none)
+    int policyMove(Tree &tree, int n, const std::vector<char> *ok = nullptr);
     // turn search: whether a simulation carries on past node n once it's
     // evaluated (it's within a turn)
     bool carriesOn(const Node &node, int n) const;
     // a move drawn from the node's priors at the turn temperature
-    int sampleMove(Tree &tree, const Node &node) const;
+    // (with ISMCTS, from the priors shrunk by `doubt`)
+    int sampleMove(Tree &tree, const Node &node, const std::vector<char> *ok = nullptr,
+                   double doubt = 0) const;
     // SearchConfig::DISCREPANCY: the cost of the cheapest command not tried
     // yet within the turn below the node, and the move it's through (-1 if
     // there's none: infinite cost)
@@ -530,15 +640,18 @@ bool advancesStyle(const Command &command, UnitTypes::UnitType unit);
 
 // Whether the player to move sees each of the search's tree roots exactly as
 // the real game (their encoded views are equal): the condition for
-// continuing a search's trees after a move (tree reuse)
-bool sameView(const BatchedSearch &search, const Game &real, bool fullInformation);
+// continuing a search's trees after a move (tree reuse). With ISMCTS the
+// tree goes on whatever the move showed, with its guesses drawn afresh
+// (BatchedSearch::redrawGuesses): false only if none could be drawn.
+bool sameView(BatchedSearch &search, const Game &real, bool fullInformation);
 
 // The decisions of a game searched one at a time, outside self-play (the
 // terminal game's bot, the matches against the real game's AI, live play), as
 // self-play makes them: the hidden state sampled from beliefs asked once a
 // turn (with networkBeliefs, else the priors), and the last decision's trees
 // continued after the command played (BatchedSearch::reuse) when it's still
-// that player's turn and the move showed nothing new (sameView).
+// that player's turn and the move showed nothing new (sameView; with ISMCTS
+// whatever it showed).
 class DecisionSearch {
   public:
     // a search for the player to move; with `allowed`, only those root moves

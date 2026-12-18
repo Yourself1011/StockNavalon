@@ -1121,3 +1121,121 @@ TEST_CASE("turn search with transpositions: one node per position, within turns 
     }
     MESSAGE("nodes: " << nodes[0] << " without, " << nodes[1] << " with transpositions");
 }
+
+TEST_CASE("ISMCTS takes a win on the spot") {
+    Game game = emptyGame();
+    addUnit(game, 0, UnitTypes::WARRIOR, 6, 6);
+    ScoreEvaluator evaluator;
+    for (int horizon : {0, 1}) {
+        SearchConfig config{.simulations = 150, .samples = 2, .horizon = horizon};
+        config.ismcts = true;
+        SearchResult r = search(game, priorBeliefs(makeView(game, game.currentPlayer)),
+                                evaluator, config, 1);
+        CHECK(r.samples == 1);
+        CHECK(best(r).type == CAPTURE);
+        CHECK(valueOf(r, CAPTURE) == doctest::Approx(1));
+    }
+}
+
+TEST_CASE("ISMCTS: one tree over the guesses, within the budget, the real game's moves, and reused") {
+    Game game = makeFogGame(bigMap());
+    game.players[0].stars = 30;
+    Beliefs beliefs = priorBeliefs(makeView(game, game.currentPlayer));
+    ScoreEvaluator evaluator;
+    int reused = 0;
+    std::int64_t merged = 0, reevaluated = 0, doubted = 0;
+    auto legalIn = [](const Game &g, const SearchResult &r) {
+        for (const Command &c : r.moves) {
+            if (!g.isLegal(c)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    for (bool turnSearch : {false, true}) {
+      for (bool ends : {false, true}) {
+        for (bool transpositions : {false, true}) {
+         for (int horizon : {0, 1}) {
+          if (ends && !turnSearch) {
+              continue;
+          }
+          CAPTURE(horizon);
+          CAPTURE(turnSearch);
+          CAPTURE(ends);
+          CAPTURE(transpositions);
+          SearchConfig config{.simulations = 50, .samples = 4, .horizon = horizon};
+          config.ismcts = true;
+          config.guesses = 6;
+          config.turnSearch = turnSearch;
+          config.commandVisits = 2;
+          config.turnEnds = ends;
+          config.transpositions = transpositions;
+          config.gumbel = true;
+          config.countEvaluations = true;
+          BatchedSearch s({&game}, {beliefs}, config, 3);
+          REQUIRE(s.treeCount() == 1);
+          run(s, evaluator);
+          BatchedSearch::DepthStats d = s.takeDepthStats();
+          merged += d.merged;
+          // nodes evaluated again in other views, within the budget
+          reevaluated += d.reevaluations;
+          doubted += d.doubtedSteps;
+          CHECK(d.reevaluations < d.evaluations);
+          // its own time, the guesses drawn within it
+          CHECK(d.drawNanos > 0);
+          CHECK(d.searchNanos > d.drawNanos);
+          if (!transpositions) {
+              CHECK(d.merged == 0);
+          }
+          // the budget of the four trees it replaces (simulations count too:
+          // at horizon 0 those ending at a known turn's end cost none)
+          CHECK(d.evaluations > 3 * config.simulations);
+          CHECK(d.evaluations < 4 * config.simulations + config.maxTurnCommands);
+          SearchResult r = s.result(0);
+          REQUIRE(r.chosen >= 0);
+          CHECK(legalIn(game, r));
+          if (r.moves[r.chosen].type != ENDTURN) {
+              Game next = game;
+              next.applyUnchecked(r.moves[r.chosen]);
+              REQUIRE(s.reuse(r.moves[r.chosen], config));
+              // the guesses drawn again: the tree goes on whatever it showed
+              REQUIRE(sameView(s, next, false));
+              reused++;
+              run(s, evaluator);
+              SearchResult again = s.result(0);
+              REQUIRE(again.chosen >= 0);
+              CHECK(legalIn(next, again));
+          }
+         }
+        }
+      }
+    }
+    CHECK(reused > 0);
+    // the searcher's own nodes merge by what it sees
+    CHECK(merged > 0);
+    CHECK(reevaluated > 0);
+    // guesses disagreeing about a node's moves, which doubts its priors
+    CHECK(doubted > 0);
+}
+
+TEST_CASE("a view's hash: the same for what the player can't see, different for what it can") {
+    Game game = makeFogGame(bigMap());
+    int hidden = -1;
+    for (int t = 0; t < static_cast<int>(game.tiles.size()); t++) {
+        if (!game.explored(0, t) && game.tiles[t].unit < 0 &&
+            game.tiles[t].terrain == TerrainTypes::FIELD) {
+            hidden = t;
+            break;
+        }
+    }
+    REQUIRE(hidden >= 0);
+    const std::uint64_t before = viewHash(makeView(game, 0));
+    Game other = game;
+    addUnit(other, 1, UnitTypes::WARRIOR, hidden % game.size, hidden / game.size);
+    other.players[1].stars += 5;
+    CHECK(viewHash(makeView(other, 0)) == before);
+    CHECK(other.positionHash() != game.positionHash());
+    Game seen = game;
+    seen.players[0].stars += 1;
+    CHECK(viewHash(makeView(seen, 0)) != before);
+}

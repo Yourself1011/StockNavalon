@@ -135,3 +135,7 @@ struct PlayerView {
 
 // everything = true ignores fog, for debugging and spectating
 PlayerView makeView(const Game &game, int player, bool everything = false);
+
+// A hash of everything in the view (position.cc, beside Game::positionHash):
+// equal for two games the player can't tell apart
+std::uint64_t viewHash(const PlayerView &view);
