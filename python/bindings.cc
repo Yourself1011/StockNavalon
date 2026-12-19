@@ -799,6 +799,9 @@ void bindConfigs(nb::module_ &m) {
         .def_rw("ismcts", &SearchConfig::ismcts,
                 "with fog, one tree over a pool of `guesses`, a guess per simulation, for the "
                 "budget of the trees it replaces (notes/design.md section 2)")
+        .def_rw("searcher_values", &SearchConfig::searcherValues,
+                "at nodes another player is to move, the value from the searcher's view "
+                "(its priors still from the mover's)")
         .def_rw("guesses", &SearchConfig::guesses,
                 "ISMCTS: the guesses drawn per decision, cycled over its simulations")
         .def_rw("backup", &SearchConfig::backup,
@@ -1219,6 +1222,7 @@ void bindSearch(nb::module_ &m) {
                     side["search_seconds"] = static_cast<double>(d.searchNanos) * 1e-9;
                     side["draw_seconds"] = static_cast<double>(d.drawNanos) * 1e-9;
                     side["reevaluations"] = d.reevaluations;
+                    side["searcher_evaluations"] = d.searcherEvaluations;
                     side["doubted_steps"] = d.doubtedSteps;
                     side["transposition_hits"] =
                         d.merged + d.made ? static_cast<double>(d.merged) / (d.merged + d.made) : 0.0;

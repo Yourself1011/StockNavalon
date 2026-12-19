@@ -188,6 +188,17 @@ struct SearchConfig {
     // opponent's don't merge. Without fog, the search is as before.
     bool ismcts = false;
     int guesses = 16;
+    // Values from the searcher's own view (notes/runs.md, 2026-12-19): at a
+    // node where another player is to move, the value backed up is the
+    // network's for the searcher, the position encoded from the searcher's
+    // view, rather than the mover's negated; the mover's priors (how they
+    // play) still come from theirs, in the same network call. With fog the
+    // mover's view leaves out what the searcher did out of their sight (a
+    // unit stepping onto a village in their fog is no gain at all to it). A
+    // node is counted once in the budget; the extra encodings are in
+    // DepthStats::searcherEvaluations. On by default: it beat the mover's view
+    // 63% at equal evaluations and 62% at equal network inputs (2026-12-19).
+    bool searcherValues = true;
 };
 
 // The policy PUCT approximately heads toward (Grill et al. 2020, "Monte-Carlo
@@ -346,6 +357,9 @@ class BatchedSearch {
         // evaluations), and the steps taken at a node whose priors were
         // doubted (priorDoubt above 0)
         std::int64_t reevaluations = 0, doubtedSteps = 0;
+        // SearchConfig::searcherValues: the evaluations from the searcher's
+        // view at nodes another player is to move (not in evaluations)
+        std::int64_t searcherEvaluations = 0;
         DepthStats &operator+=(const DepthStats &o) {
             simulations += o.simulations;
             depth += o.depth;
@@ -358,6 +372,7 @@ class BatchedSearch {
             drawNanos += o.drawNanos;
             reevaluations += o.reevaluations;
             doubtedSteps += o.doubtedSteps;
+            searcherEvaluations += o.searcherEvaluations;
             return *this;
         }
     };
@@ -501,8 +516,11 @@ class BatchedSearch {
     // ISMCTS: per game, the beliefs its guesses are drawn from
     std::vector<Beliefs> beliefsOf;
     std::vector<EvalRequest> requests;
-    // the tree each request is for
+    // the tree each request is for, and with searcherValues, whether the
+    // request is a node's value from the searcher's view (it follows the
+    // node's own request, whose value it replaces)
     std::vector<int> requestTree;
+    std::vector<char> requestSearcherValue;
 
     Node makeNode(Game game, LegalMoves legal, int crossed) const;
     bool merging() const { return config.transpositions; }

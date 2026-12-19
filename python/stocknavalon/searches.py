@@ -247,6 +247,9 @@ def main():
     parser.add_argument("--ismcts", nargs="+", choices=["on", "off"],
                         help="with fog, one tree over the guesses, a guess per simulation "
                              "(SearchConfig::ismcts); one for both sides or one each")
+    parser.add_argument("--searcher-values", nargs="+", choices=["on", "off"],
+                        help="at nodes the opponent is to move, the value from the searcher's "
+                             "view (SearchConfig::searcherValues); one for both sides or one each")
     parser.add_argument("--save", help="write the games here, as records, for the record "
                              "tools (with several --simulations, one file each, suffixed "
                              "by the simulations)")
@@ -338,6 +341,9 @@ def main():
         for k, i in enumerate(per_side(args.ismcts, 2, "--ismcts")):
             if i is not None:
                 changes[k]["ismcts"] = i == "on"
+        for k, v in enumerate(per_side(args.searcher_values, 2, "--searcher-values")):
+            if v is not None:
+                changes[k]["searcher_values"] = v == "on"
         # one match; --simulations doesn't apply
         args.simulations = [max(args.side_simulations)]
     else:
@@ -376,6 +382,10 @@ def main():
             if i is not None:
                 changes[k]["ismcts"] = i == "on"
                 parts[k].append(f"ISMCTS {i}")
+        for k, v in enumerate(per_side(args.searcher_values, 2, "--searcher-values")):
+            if v is not None:
+                changes[k]["searcher_values"] = v == "on"
+                parts[k].append(f"searcher values {v}")
         for k in (0, 1):
             if args.candidates:
                 changes[k]["gumbel_candidates"] = args.candidates[k]
@@ -486,7 +496,12 @@ def main():
                 f"the first on turn {made[k][2]:.1f}"
                 for k, name in enumerate(names)), flush=True)
         for side, (name, d) in enumerate(zip(names, result["depth"])):
-            again = (f" ({100 * d['reevaluations'] / max(1, d['evaluations']):.0f}% of them a "
+            if d.get("searcher_evaluations"):
+                again = (f" (+{d['searcher_evaluations'] / max(1, decisions[side]):.0f} from its own "
+                         f"view at the opponent's nodes)")
+            else:
+                again = ""
+            again += (f" ({100 * d['reevaluations'] / max(1, d['evaluations']):.0f}% of them a "
                      f"node again in another view; {100 * d['doubted_steps'] / max(1, d['steps']):.0f}% "
                      f"of steps at a node with doubted priors)" if d.get("reevaluations") else "")
             hits = (f"{100 * d['transposition_hits']:.0f}% of new positions already in the "

@@ -123,6 +123,9 @@ TEST_CASE("first-play urgency: in a position that looks lost, the search stays w
     auto spread = [&](bool urgency) {
         SearchConfig config{.simulations = 200, .samples = 1,
                             .firstPlayUrgency = urgency, .horizon = 0};
+        // (the mover's view at End Turn: this network's -0.6 for the
+        // opponent there, as tuned; from the searcher's view it's -0.6 too)
+        config.searcherValues = false;
         SearchResult r = search(game, priorBeliefs(makeView(game, 0)), network, config, 3);
         int total = 0, tried = 0;
         for (int v : r.visits) {
@@ -1238,4 +1241,36 @@ TEST_CASE("a view's hash: the same for what the player can't see, different for 
     Game seen = game;
     seen.players[0].stars += 1;
     CHECK(viewHash(makeView(seen, 0)) != before);
+}
+
+TEST_CASE("values from the searcher's view: an extra evaluation at the opponent's nodes, the same search with a symmetric evaluator") {
+    // the score evaluator's value is the score lead, so the searcher's view
+    // of a node is exactly the mover's negated: the two searches must agree
+    Game game = makeFogGame(bigMap());
+    game.players[0].stars = 30;
+    Beliefs beliefs = priorBeliefs(makeView(game, game.currentPlayer));
+    ScoreEvaluator evaluator;
+    for (bool turnSearch : {false, true}) {
+        CAPTURE(turnSearch);
+        SearchConfig config{.simulations = 120, .samples = 2, .horizon = 2};
+        config.turnSearch = turnSearch;
+        config.commandVisits = 4;
+        config.gumbel = true;
+        config.countEvaluations = true;
+        SearchResult r[2];
+        BatchedSearch::DepthStats d[2];
+        for (int on : {0, 1}) {
+            config.searcherValues = on;
+            BatchedSearch s({&game}, {beliefs}, config, 5);
+            run(s, evaluator);
+            d[on] = s.takeDepthStats();
+            r[on] = s.result(0);
+        }
+        CHECK(d[0].searcherEvaluations == 0);
+        CHECK(d[1].searcherEvaluations > 0);
+        CHECK(d[1].evaluations == d[0].evaluations);
+        CHECK(r[1].moves == r[0].moves);
+        CHECK(r[1].visits == r[0].visits);
+        CHECK(r[1].chosen == r[0].chosen);
+    }
 }

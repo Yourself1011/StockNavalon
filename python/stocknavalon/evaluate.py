@@ -220,6 +220,7 @@ def combined_depth(stats: list[list[dict[str, float]]]) -> list[dict[str, float]
                 "draw_seconds": sum(d.get("draw_seconds", 0.0) for d in sides),
                 "reevaluations": sum(d.get("reevaluations", 0) for d in sides),
                 "doubted_steps": sum(d.get("doubted_steps", 0) for d in sides),
+                "searcher_evaluations": sum(d.get("searcher_evaluations", 0) for d in sides),
                 "steps": sum(d["mean_depth"] * d["simulations"] for d in sides)}
         for key in ("mean_depth", "reached_opponent", "mean_turns"):
             side[key] = (sum(d[key] * d["simulations"] for d in sides) / simulations

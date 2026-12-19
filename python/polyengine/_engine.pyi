@@ -1216,6 +1216,15 @@ class SearchConfig:
     def ismcts(self, arg: bool, /) -> None: ...
 
     @property
+    def searcher_values(self) -> bool:
+        """
+        at nodes another player is to move, the value from the searcher's view (its priors still from the mover's)
+        """
+
+    @searcher_values.setter
+    def searcher_values(self, arg: bool, /) -> None: ...
+
+    @property
     def guesses(self) -> int:
         """ISMCTS: the guesses drawn per decision, cycled over its simulations"""
 

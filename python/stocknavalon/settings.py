@@ -27,6 +27,7 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
                          transpositions: list[str] | None = None,
                          turn_ends: list[str] | None = None,
                          ismcts: list[str] | None = None,
+                         searcher_values: list[str] | None = None,
                          evaluations: int | None = None) -> None:
     """The search flags, with these defaults (the rest are SearchConfig's)."""
     defaults = pe.SearchConfig()
@@ -83,6 +84,10 @@ def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
                         "instead of a tree per sample, for the same budget "
                         "(SearchConfig::ismcts; notes/design.md section 2). One per side, "
                         "as --turn-search")
+    g.add_argument("--searcher-values", nargs="+", default=searcher_values, choices=["on", "off"],
+                   help="at nodes the opponent is to move, back up the value from the searcher's "
+                        "view, the opponent's priors still from theirs "
+                        "(SearchConfig::searcherValues). One per side, as --turn-search")
     g.add_argument("--style", nargs="+", default=None, metavar="none|UNIT:STRENGTH",
                    help="a style for the side's own choices: moves chosen as if each "
                         "position were worth STRENGTH x its progress toward fielding UNIT "
@@ -132,6 +137,7 @@ def side_count(args: argparse.Namespace) -> int:
                                  getattr(args, "transpositions", None),
                                  getattr(args, "turn_ends", None),
                                  getattr(args, "ismcts", None),
+                                 getattr(args, "searcher_values", None),
                                  getattr(args, "style", None), [None]) if v)
 
 
@@ -147,6 +153,7 @@ def side_searches(args: argparse.Namespace, sides: int, **overrides) -> list[pe.
     merges = per_side(getattr(args, "transpositions", None), sides, "--transpositions")
     ends = per_side(getattr(args, "turn_ends", None), sides, "--turn-ends")
     ismcts = per_side(getattr(args, "ismcts", None), sides, "--ismcts")
+    searcher = per_side(getattr(args, "searcher_values", None), sides, "--searcher-values")
     styles = per_side(getattr(args, "style", None), sides, "--style")
     out = []
     for side in range(sides):
@@ -170,6 +177,8 @@ def side_searches(args: argparse.Namespace, sides: int, **overrides) -> list[pe.
             fields["turn_ends"] = ends[side] == "on"
         if ismcts[side] is not None:
             fields["ismcts"] = ismcts[side] == "on"
+        if searcher[side] is not None:
+            fields["searcher_values"] = searcher[side] == "on"
         unit, strength, kind = style_value(styles[side])
         if kind is not None:
             fields["style_unit"], fields["style_strength"] = unit, strength

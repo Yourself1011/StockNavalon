@@ -1578,6 +1578,7 @@ const std::vector<EvalRequest> &BatchedSearch::pending() {
     Stopwatch watch{depthStats.searchNanos};
     requests.clear();
     requestTree.clear();
+    requestSearcherValue.clear();
     for (std::size_t i = 0; i < trees.size(); i++) {
         Tree &tree = trees[i];
         if (tree.waiting < 0 && !descend(tree)) {
@@ -1585,9 +1586,18 @@ const std::vector<EvalRequest> &BatchedSearch::pending() {
         }
         const Node &node = tree.nodes[tree.waiting];
         // (evaluated again: in the simulation's guess)
-        requests.push_back({tree.reevaluating ? &*tree.sim : &node.game, node.toMove,
-                            node.atHorizon ? nullptr : &node.moves, config.fullInformation});
+        const Game *game = tree.reevaluating ? &*tree.sim : &node.game;
+        requests.push_back({game, node.toMove, node.atHorizon ? nullptr : &node.moves,
+                            config.fullInformation});
         requestTree.push_back(static_cast<int>(i));
+        requestSearcherValue.push_back(0);
+        const int searcher = tree.nodes[0].toMove;
+        if (config.searcherValues && node.toMove != searcher && !game->gameOver()) {
+            // the value from the searcher's view, alongside
+            requests.push_back({game, searcher, nullptr, config.fullInformation});
+            requestTree.push_back(static_cast<int>(i));
+            requestSearcherValue.push_back(1);
+        }
     }
     return requests;
 }
@@ -1599,10 +1609,24 @@ void BatchedSearch::submit(const std::vector<Evaluation> &results) {
         tree.evaluations++;
         depthStats.evaluations++;
         int n = std::exchange(tree.waiting, -1);
+        if (i + 1 < requestSearcherValue.size() && requestSearcherValue[i + 1] &&
+            i + 1 < results.size()) {
+            // the mover's priors, the searcher's value (for the mover:
+            // negated; turns left are the same for both)
+            Evaluation combined = results[i];
+            combined.value = -results[i + 1].value;
+            combined.scoreLead = -results[i + 1].scoreLead;
+            combined.turnsLeft = results[i + 1].turnsLeft;
+            depthStats.searcherEvaluations++;
+            expand(tree, n, combined);
+            i++;
+            continue;
+        }
         expand(tree, n, results[i]);
     }
     requests.clear();
     requestTree.clear();
+    requestSearcherValue.clear();
 }
 
 SearchResult BatchedSearch::result(int game) const {
