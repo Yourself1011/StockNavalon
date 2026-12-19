@@ -56,7 +56,7 @@ import polyengine as pe
 from .evaluate import clear_progress, match, show_progress
 from .model import DTYPES, pick_device
 from .play import load
-from .settings import BACKUPS, REPLIES, modified, per_side, style_value, turn_search_values
+from .settings import BACKUPS, REPLIES, WIN_SOONER, modified, per_side, style_value, turn_search_values
 
 
 def side_of_seat(r: pe.GameRecord, seat: int) -> int:
@@ -247,6 +247,9 @@ def main():
     parser.add_argument("--ismcts", nargs="+", choices=["on", "off"],
                         help="with fog, one tree over the guesses, a guess per simulation "
                              "(SearchConfig::ismcts); one for both sides or one each")
+    parser.add_argument("--save", help="write the games here, as records, for the record "
+                             "tools (with several --simulations, one file each, suffixed "
+                             "by the simulations)")
     parser.add_argument("--no-tree-reuse", dest="tree_reuse", action="store_false",
                         help="every decision searched afresh, for both sides (by default a "
                              "decision continues the last one's tree within a turn)")
@@ -286,7 +289,7 @@ def main():
     parser.add_argument("--score-utility", type=float, nargs="+", default=[0.05],
                         help="the tie-break toward a bigger score lead; one for both "
                              "sides or one each")
-    parser.add_argument("--win-sooner", type=float, nargs="+", default=[0.05],
+    parser.add_argument("--win-sooner", type=float, nargs="+", default=[WIN_SOONER],
                         help="the tie-break toward a quicker win (or a slower loss); "
                              "one for both sides or one each")
     parser.add_argument("--fog-share", type=float, default=1.0)
@@ -442,6 +445,10 @@ def main():
                        map_types=[pe.MapType.__members__[m] for m in args.map_types or []],
                        tree_reuse=args.tree_reuse, keep=records, progress=show_progress, progress_seconds=10)
         clear_progress()
+        if args.save:
+            path = args.save if len(args.simulations) == 1 else f"{args.save}.{simulations}"
+            pe.save_records(records, path, append=False)
+            print(f"games saved to {path}", flush=True)
         won, lost = result["captures"], result["was_captured"]
         decided = won + lost
         share = won / decided if decided else math.nan

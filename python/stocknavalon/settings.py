@@ -14,11 +14,15 @@ REPLIES = {"sampled": pe.Replies.SAMPLED, "likely": pe.Replies.LIKELY_FIRST,
            "discrepancy": pe.Replies.DISCREPANCY}
 BACKUPS = {"mean": pe.Backup.MEAN, "pbar": pe.Backup.PBAR,
            "pbar-opponent": pe.Backup.PBAR_OPPONENT}
+# the tie-break toward a quicker win, every tool's default: at 0.05 winning 5
+# turns sooner was worth 0.005, below the search's noise, and won games
+# dragged on (notes/runs.md, "Winning sooner")
+WIN_SOONER = 0.5
 
 
 def add_search_arguments(parser: argparse.ArgumentParser, *, simulations: int,
                          samples: int, gumbel: bool = True, score_utility: float = 0.05,
-                         win_sooner: float = 0.05, turn_search: list[str] | None = None,
+                         win_sooner: float = WIN_SOONER, turn_search: list[str] | None = None,
                          replies: list[str] | None = None,
                          transpositions: list[str] | None = None,
                          turn_ends: list[str] | None = None,
