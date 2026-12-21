@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <unordered_map>
+#include <map>
 #include <optional>
 #include <random>
 #include <utility>
@@ -93,20 +94,18 @@ struct SearchConfig {
     // games, whose styled sides train with the style in the network's input
     // (GameSettings::styles). With Gumbel, the style's own moves (advancesStyle)
     // are always root candidates. UNIT_TYPE_SIZE: none.
-    // A strategy style (styleKind EXPANSION or ECONOMY) doesn't steer the
-    // search: its payoff comes over more turns than the search sees, so it
-    // works through the network alone (the style input, and the value
-    // target's style term, ValueTarget::styleWeight).
+    // A strategy style (styleKind EXPANSION or ECONOMY) steers the same way
+    // by its progress so far (StrategyTally::progressNow, tallied along the
+    // line from the root), and over the longer run through the network: the
+    // style input, and the value target's style term on its progress over
+    // the game (ValueTarget::styleWeight).
     UnitTypes::UnitType styleUnit = UnitTypes::UNIT_TYPE_SIZE;
     double styleStrength = 0;
     StyleKinds::StyleKind styleKind = StyleKinds::UNIT;
-    // the style as a PlayerStyle, and whether it steers the search (a unit
+    // the style as a PlayerStyle, and whether it steers the search (any
     // style with any strength)
     PlayerStyle style() const { return {styleUnit, styleStrength, styleKind}; }
-    bool styled() const {
-        return styleKind == StyleKinds::UNIT && styleUnit != UnitTypes::UNIT_TYPE_SIZE &&
-               styleStrength != 0;
-    }
+    bool styled() const { return style().any() && styleStrength != 0; }
 
     // Turn search (notes/design.md section 9), experimental: a simulation
     // ends only at the start of a turn (or the game's end, or the horizon),
@@ -573,6 +572,10 @@ class BatchedSearch {
     // samples its pick from them instead of taking the likeliest: a prior
     // from one world can't shut out a move another world allows
     static double priorDoubt(const Node &node);
+    // a styled search's progress in its style at node n, whose position is
+    // `game` (a unit style's styleProgress; a strategy's tallied along the
+    // simulation's line from the root, StrategyTally::progressNow)
+    double styleNow(const Tree &tree, int n, const Game &game) const;
     static double shrunkPrior(const Node &node, std::size_t a, double doubt);
     // a determinization for game i's search (std::nullopt if none matched)
     std::optional<Game> drawGuess(int i, const Game &real, const Beliefs &beliefs,
@@ -655,6 +658,41 @@ double styleProgress(const Game &game, int player, UnitTypes::UnitType unit);
 // the Port's path and upgrading to it. A styled Gumbel root always has these
 // among its candidates.
 bool advancesStyle(const Command &command, UnitTypes::UnitType unit);
+// The same for any style: for expansion, capturing a village or stepping onto
+// one; none for economy
+bool advancesStyle(const Game &game, const Command &command, const PlayerStyle &style);
+
+// A player's progress in a strategy style, tallied over a line of commands
+// played from `game`: the record's over a whole game (the value target's
+// style term), the search's over the line from its root (the style's nudge).
+// Expansion counts the villages a player claimed, of all the village sites
+// (unclaimed villages and cities founded from them, so the same from a game's
+// start or a search's root); economy the income a player built, its cities'
+// less those it captured.
+class StrategyTally {
+  public:
+    explicit StrategyTally(const Game &game);
+    // call at each turn's start (the peaks of built income)
+    void sample(const Game &game);
+    // around each command: the game before it, and after it with its mover
+    void before(const Game &game, const Command &command);
+    void after(const Game &game, int player);
+    // over the game, in [0, 1]: villages claimed, or the peak built income's
+    // share of all players'
+    double progress(int player, StyleKinds::StyleKind kind) const;
+    // so far, in `game` (the line's last position), in [0, 1]: villages
+    // claimed, a unit of the player's standing on an unclaimed village
+    // counting half (it takes it next turn), or the built income's share now
+    double progressNow(const Game &game, int player, StyleKinds::StyleKind kind) const;
+
+  private:
+    int built(const Game &game, int player) const;
+    int villages = 0;
+    std::vector<int> claims, peak;
+    // each city captured from someone: its capturer, and its income then
+    std::map<int, std::pair<int, int>> captured;
+    int taking = -1;
+};
 
 // Whether the player to move sees each of the search's tree roots exactly as
 // the real game (their encoded views are equal): the condition for

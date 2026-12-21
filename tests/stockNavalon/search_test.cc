@@ -476,15 +476,42 @@ TEST_CASE("an upgraded boat's style: the techs, a Port, then the boat") {
                         rammer));
 }
 
-TEST_CASE("a strategy style doesn't steer the search") {
-    SearchConfig config;
-    config.styleStrength = 0.3;
-    config.styleKind = StyleKinds::EXPANSION;
-    CHECK(config.style().any());
-    CHECK_FALSE(config.styled());
-    config.styleKind = StyleKinds::UNIT;
-    config.styleUnit = UnitTypes::KNIGHT;
-    CHECK(config.styled());
+TEST_CASE("an expansion style tips the search toward a village, and leaves the values pure") {
+    // a warrior of the player's beside a village
+    Game game = makeGame(bigMap({"5 5 FV"}));
+    clearUnits(game);
+    const int village = game.index(5, 5), beside = game.index(4, 5);
+    REQUIRE(game.tiles[village].building == ImprovementTypes::VILLAGE);
+    addUnit(game, 0, UnitTypes::WARRIOR, 4, 5);
+    const Command step{CommandTypes::MOVE, beside, village};
+    REQUIRE(hasCommand(game, step));
+    // the village's progress: half for standing on it
+    StrategyTally tally(game);
+    Game after = game;
+    after.apply(step);
+    CHECK(tally.progressNow(after, 0, StyleKinds::EXPANSION) >
+          tally.progressNow(game, 0, StyleKinds::EXPANSION));
+    ScoreEvaluator evaluator;
+    auto stepShare = [&](double strength) {
+        SearchConfig config{.simulations = 200, .samples = 1, .horizon = 1,
+                            .fullInformation = true};
+        config.styleKind = StyleKinds::EXPANSION;
+        config.styleStrength = strength;
+        SearchResult r = search(game, Beliefs{}, evaluator, config, 3);
+        int steps = 0, total = 0;
+        for (std::size_t i = 0; i < r.moves.size(); i++) {
+            total += r.visits[i];
+            steps += r.moves[i] == step ? r.visits[i] : 0;
+            // the values stay chances of winning
+            CHECK(r.values[i] >= -1.0);
+            CHECK(r.values[i] <= 1.0);
+        }
+        return static_cast<double>(steps) / std::max(1, total);
+    };
+    double free = stepShare(0), styled = stepShare(1.0);
+    MESSAGE("stepping onto the village: " << free << " of the visits without a style, "
+                                          << styled << " with one");
+    CHECK(styled > free);
 }
 
 TEST_CASE("a style tips the search toward its unit, and leaves the values pure") {

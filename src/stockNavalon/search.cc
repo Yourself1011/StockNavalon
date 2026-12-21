@@ -1006,6 +1006,91 @@ bool advancesStyle(const Command &command, UnitTypes::UnitType unit) {
     }
 }
 
+bool advancesStyle(const Game &game, const Command &command, const PlayerStyle &style) {
+    switch (style.kind) {
+    case StyleKinds::UNIT:
+        return advancesStyle(command, style.unit);
+    case StyleKinds::EXPANSION:
+        return (command.type == CommandTypes::CAPTURE && command.from >= 0 &&
+                game.tiles[command.from].building == ImprovementTypes::VILLAGE) ||
+               (command.type == CommandTypes::MOVE && command.to >= 0 &&
+                game.tiles[command.to].building == ImprovementTypes::VILLAGE);
+    default:
+        return false;
+    }
+}
+
+StrategyTally::StrategyTally(const Game &game)
+    : claims(game.players.size(), 0), peak(game.players.size(), 0) {
+    for (const Tile &tile : game.tiles) {
+        villages += tile.building == ImprovementTypes::VILLAGE;
+    }
+    for (const City &city : game.cities) {
+        villages += city.capitalOf < 0;
+    }
+}
+
+int StrategyTally::built(const Game &game, int player) const {
+    int income = game.income(player);
+    for (const auto &[city, taken] : captured) {
+        if (taken.first == player && game.cities[city].owner == player) {
+            income -= taken.second;
+        }
+    }
+    return income;
+}
+
+void StrategyTally::sample(const Game &game) {
+    for (int p = 0; p < static_cast<int>(peak.size()); p++) {
+        peak[p] = std::max(peak[p], built(game, p));
+    }
+}
+
+void StrategyTally::before(const Game &game, const Command &command) {
+    taking = -1;
+    if (command.type != CommandTypes::CAPTURE || command.from < 0) {
+        return;
+    }
+    if (game.tiles[command.from].building == ImprovementTypes::VILLAGE) {
+        claims[game.currentPlayer]++;
+    } else {
+        taking = game.cityAt(command.from);
+    }
+}
+
+void StrategyTally::after(const Game &game, int player) {
+    if (taking >= 0 && game.cities[taking].owner == player) {
+        captured[taking] = {player, game.cityIncome(taking)};
+    }
+}
+
+double StrategyTally::progress(int player, StyleKinds::StyleKind kind) const {
+    if (kind == StyleKinds::EXPANSION) {
+        return villages ? static_cast<double>(claims[player]) / villages : 0.0;
+    }
+    int total = 0;
+    for (int p : peak) {
+        total += std::max(0, p);
+    }
+    return total ? static_cast<double>(std::max(0, peak[player])) / total : 0.0;
+}
+
+double StrategyTally::progressNow(const Game &game, int player, StyleKinds::StyleKind kind) const {
+    if (kind == StyleKinds::EXPANSION) {
+        double standing = 0;
+        for (const Tile &tile : game.tiles) {
+            standing += tile.building == ImprovementTypes::VILLAGE && tile.unit >= 0 &&
+                        game.units[tile.unit].owner == player;
+        }
+        return villages ? (claims[player] + 0.5 * standing) / villages : 0.0;
+    }
+    int total = 0;
+    for (int p = 0; p < static_cast<int>(game.players.size()); p++) {
+        total += std::max(0, built(game, p));
+    }
+    return total ? static_cast<double>(std::max(0, built(game, player))) / total : 0.0;
+}
+
 double styleProgress(const Game &game, int player, UnitTypes::UnitType unit) {
     const Player &me = game.players[player];
     const TechSet path = styleTechs(unit);
@@ -1118,6 +1203,23 @@ bool BatchedSearch::wantsView(Tree &tree, int n) {
     return true;
 }
 
+double BatchedSearch::styleNow(const Tree &tree, int n, const Game &game) const {
+    const int searcher = tree.nodes[0].toMove;
+    if (config.styleKind == StyleKinds::UNIT) {
+        return styleProgress(game, searcher, config.styleUnit);
+    }
+    // the strategy's tally along the simulation's line to node n
+    StrategyTally tally(tree.nodes[0].game);
+    for (std::size_t k = 0; k < tree.path.size(); k++) {
+        const auto [m, a] = tree.path[k];
+        const Game &before = tree.nodes[m].game;
+        const int next = k + 1 < tree.path.size() ? tree.path[k + 1].first : n;
+        tally.before(before, tree.nodes[m].moves[a]);
+        tally.after(tree.nodes[next].game, before.currentPlayer);
+    }
+    return tally.progressNow(game, searcher, config.styleKind);
+}
+
 void BatchedSearch::reevaluate(Tree &tree, int n, const Evaluation &evaluation) {
     Node &node = tree.nodes[n];
     const float k = static_cast<float>(node.views.size());
@@ -1130,7 +1232,7 @@ void BatchedSearch::reevaluate(Tree &tree, int n, const Evaluation &evaluation) 
     float utility = utilityOf(evaluation.value, evaluation.scoreLead, evaluation.turnsLeft);
     if (config.styled()) {
         int searcher = tree.nodes[0].toMove;
-        double nudge = config.styleStrength * styleProgress(*tree.sim, searcher, config.styleUnit);
+        double nudge = config.styleStrength * styleNow(tree, n, *tree.sim);
         utility += static_cast<float>(node.toMove == searcher ? nudge : -nudge);
     }
     node.value = (node.value * k + evaluation.value) / (k + 1);
@@ -1182,7 +1284,7 @@ void BatchedSearch::expand(Tree &tree, int n, const Evaluation &evaluation) {
     if (config.styled()) {
         // the searching player's style, from the node's mover's side
         int searcher = tree.nodes[0].toMove;
-        double nudge = config.styleStrength * styleProgress(node.game, searcher, config.styleUnit);
+        double nudge = config.styleStrength * styleNow(tree, n, node.game);
         node.utility += static_cast<float>(node.toMove == searcher ? nudge : -nudge);
     }
     node.backedValue = node.value;
@@ -1266,11 +1368,12 @@ void BatchedSearch::startGumbel(Tree &tree) {
         // seen in the moves searched
         std::size_t place = k;
         for (std::size_t j = k; j < m && place > 1; j++) {
-            if (!advancesStyle(root.moves[order[j]], config.styleUnit)) {
+            if (!advancesStyle(root.game, root.moves[order[j]], config.style())) {
                 continue;
             }
             // the lowest-ranked candidate that isn't one already
-            while (place > 1 && advancesStyle(root.moves[order[place - 1]], config.styleUnit)) {
+            while (place > 1 &&
+                   advancesStyle(root.game, root.moves[order[place - 1]], config.style())) {
                 place--;
             }
             if (place <= 1) {

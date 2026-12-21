@@ -294,7 +294,9 @@ TEST_CASE("style games: both seats or one styled toward a unit the armies neglec
                 continue;
             }
             styled++;
-            CHECK(s.strength == doctest::Approx(0.3));
+            // a unit the armies never spend on is pulled hardest (1 + the
+            // rarity boost, 2); a strategy keeps the strength
+            CHECK(s.strength == doctest::Approx(s.kind == StyleKinds::UNIT ? 0.9 : 0.3));
             if (s.kind != StyleKinds::UNIT) {
                 CHECK(s.unit == UnitTypes::UNIT_TYPE_SIZE);
                 strategies++;
@@ -372,12 +374,18 @@ TEST_CASE("one-sided style games follow the pool's weights; mirrors keep theirs"
     // only riders weigh anything
     config.styleWeights.assign(UnitTypes::UNIT_TYPE_SIZE + StyleKinds::STYLE_KIND_SIZE - 1, 0.0);
     config.styleWeights[UnitTypes::RIDER] = 1.0;
+    // riders 5% of the armies' spending: half way to the rare share (10%), so
+    // half the rarity boost, 0.3 x (1 + 2 x 0.5)
+    config.armySpending.assign(UnitTypes::UNIT_TYPE_SIZE, 0.0);
+    config.armySpending[UnitTypes::RIDER] = 5;
+    config.armySpending[UnitTypes::ARCHER] = 95;
     for (const GameRecord &r : playSession(config, 16, 43)) {
         REQUIRE(r.styles.size() == 2);
         CHECK((r.styles[0].any() != r.styles[1].any()));
         for (const PlayerStyle &s : r.styles) {
             if (s.any()) {
                 CHECK(s.unit == UnitTypes::RIDER);
+                CHECK(s.strength == doctest::Approx(0.6));
             }
         }
     }
@@ -2121,5 +2129,37 @@ TEST_CASE("only one side's moves keep their policy targets, whichever seat it ha
             }
             CHECK(trained > 0);
         }
+    }
+}
+
+TEST_CASE("a turn's first search is always full, the rest by the full share") {
+    SelfPlayConfig config;
+    config.search.simulations = 8;
+    config.quickSimulations = 4;
+    config.maxTurns = 4;
+    config.fullShare = 0;
+    for (bool first : {true, false}) {
+        CAPTURE(first);
+        config.fullFirstDecision = first;
+        int turns = 0, full = 0, later = 0;
+        for (const GameRecord &r : playSession(config, 4, 31)) {
+            Game game = r.start();
+            std::pair<int, int> turn{-1, -1};
+            for (std::size_t i = 0; i < r.moves.size(); i++) {
+                const bool target = !r.moves[i].visits.empty();
+                if (std::pair{game.turn, game.currentPlayer} != turn) {
+                    turn = {game.turn, game.currentPlayer};
+                    turns++;
+                    full += target;
+                } else {
+                    later += target;
+                }
+                game.apply(r.moves[i].command);
+            }
+        }
+        REQUIRE(turns > 8);
+        // with no full share, only the turns' first decisions, when on
+        CHECK(full == (first ? turns : 0));
+        CHECK(later == 0);
     }
 }

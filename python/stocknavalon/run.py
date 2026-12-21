@@ -680,6 +680,14 @@ def parser() -> argparse.ArgumentParser:
         help="a style game's strength (SearchConfig::styleStrength)",
     )
     p.add_argument(
+        "--style-rarity-boost",
+        type=float,
+        default=2.0,
+        help="a unit style's strength x (1 + this x (1 - the unit's share of the armies' "
+        "spending / 10%%)), so the units the network neglects (knights) are pulled hardest "
+        "and ones it plays as before (SelfPlayConfig::styleRarityBoost); 0: off",
+    )
+    p.add_argument(
         "--style-value-weight",
         type=float,
         default=0.3,
@@ -801,6 +809,14 @@ def parser() -> argparse.ArgumentParser:
         default=0.25,
         help="share of decisions with the full search, recorded for "
         "the policy; the rest get a quick search",
+    )
+    p.add_argument(
+        "--full-first-decision",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="a side's first searched decision of each turn always gets the full search, "
+        "the rest of the turn --full-share (SelfPlayConfig::fullFirstDecision): every turn "
+        "planned deeply once, the later decisions carrying on from its tree",
     )
     p.add_argument("--quick-simulations", type=int, default=16)
     p.add_argument(

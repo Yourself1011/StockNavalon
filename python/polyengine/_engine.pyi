@@ -1293,11 +1293,29 @@ class SelfPlayConfig:
     def style_share(self, arg: float, /) -> None: ...
 
     @property
+    def full_first_decision(self) -> bool:
+        """
+        a side's first searched decision of each turn always gets the full search
+        """
+
+    @full_first_decision.setter
+    def full_first_decision(self, arg: bool, /) -> None: ...
+
+    @property
     def style_strength(self) -> float:
         """a style game's strength"""
 
     @style_strength.setter
     def style_strength(self, arg: float, /) -> None: ...
+
+    @property
+    def style_rarity_boost(self) -> float:
+        """
+        a unit style's strength x (1 + this x (1 - its spending share / 10%)): the units the armies neglect pulled harder
+        """
+
+    @style_rarity_boost.setter
+    def style_rarity_boost(self, arg: float, /) -> None: ...
 
     @property
     def style_strategy_weight(self) -> float:

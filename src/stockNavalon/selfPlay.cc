@@ -43,6 +43,8 @@ struct SelfPlaySession::Slot {
     std::unique_ptr<BatchedSearch> search;
     std::mt19937_64 rng;
     int commandsThisTurn = 0, turn = -1, mover = -1;
+    // whether this turn has had a search yet (SelfPlayConfig::fullFirstDecision)
+    bool searchedThisTurn = false;
     bool active = false;
     // whether the decision being searched is a full one, recorded for the
     // policy, and whether it's in a forced plan (SelfPlayConfig::sidePlans)
@@ -196,6 +198,15 @@ void SelfPlaySession::setUp(Slot &slot, int number, int setup, double mirrorShar
             PlayerStyle style{.strength = config.styleStrength};
             if (drawn < UnitTypes::UNIT_TYPE_SIZE) {
                 style.unit = static_cast<UnitTypes::UnitType>(drawn);
+                // pulled harder the less the armies use it (styleRarityBoost)
+                const double share =
+                    total > 0 && drawn < static_cast<int>(config.armySpending.size())
+                        ? std::max(0.0, config.armySpending[drawn]) / total
+                        : 0.0;
+                style.strength *= 1 + config.styleRarityBoost *
+                                          std::max(0.0, 1 - share / SelfPlayConfig::STYLE_RARE_SHARE);
+                // as the record keeps it, so a saved game reads back the same
+                style.strength = std::round(style.strength * 1e4) / 1e4;
             } else {
                 style.kind = static_cast<StyleKinds::StyleKind>(drawn - UnitTypes::UNIT_TYPE_SIZE + 1);
             }
@@ -259,6 +270,7 @@ void SelfPlaySession::startGame(Slot &slot) {
     slot.beliefsTurn = slot.beliefsPlayer = -1;
     slot.wantsBeliefs = false;
     slot.commandsThisTurn = 0;
+    slot.searchedThisTurn = false;
     slot.turn = slot.mover = -1;
     slot.moveLimit = -1;
 }
@@ -361,6 +373,7 @@ void SelfPlaySession::advance(Slot &slot) {
                 slot.turn = game.turn;
                 slot.mover = game.currentPlayer;
                 slot.commandsThisTurn = 0;
+                slot.searchedThisTurn = false;
                 // repeats come within a turn: keep the cache small
                 slot.cache.clear();
             }
@@ -409,7 +422,8 @@ void SelfPlaySession::advance(Slot &slot) {
             Beliefs beliefs = search.fullInformation ? Beliefs{}
                               : fromNetwork          ? *slot.beliefs
                                          : priorBeliefs(makeView(game, game.currentPlayer));
-            slot.full = std::bernoulli_distribution(config.fullShare)(slot.rng);
+            slot.full = std::bernoulli_distribution(config.fullShare)(slot.rng) ||
+                        (config.fullFirstDecision && !slot.searchedThisTurn);
             if (!slot.full) {
                 search.simulations = config.quickSimulations;
                 search.rootNoise = false;
@@ -466,6 +480,7 @@ void SelfPlaySession::advance(Slot &slot) {
             // reuse the last decision's tree when it's still this player's
             // turn and the tree's position looks exactly like the real one
             // (not under a plan: its root had other moves)
+            slot.searchedThisTurn = true;
             bool reused;
             {
                 profiling::Timer reuseTimer(profiling::REUSE);
