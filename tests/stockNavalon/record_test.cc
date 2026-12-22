@@ -295,8 +295,8 @@ TEST_CASE("style games: both seats or one styled toward a unit the armies neglec
             }
             styled++;
             // a unit the armies never spend on is pulled hardest (1 + the
-            // rarity boost, 2); a strategy keeps the strength
-            CHECK(s.strength == doctest::Approx(s.kind == StyleKinds::UNIT ? 0.9 : 0.3));
+            // rarity boost, 1); a strategy keeps the strength
+            CHECK(s.strength == doctest::Approx(s.kind == StyleKinds::UNIT ? 0.6 : 0.3));
             if (s.kind != StyleKinds::UNIT) {
                 CHECK(s.unit == UnitTypes::UNIT_TYPE_SIZE);
                 strategies++;
@@ -375,7 +375,7 @@ TEST_CASE("one-sided style games follow the pool's weights; mirrors keep theirs"
     config.styleWeights.assign(UnitTypes::UNIT_TYPE_SIZE + StyleKinds::STYLE_KIND_SIZE - 1, 0.0);
     config.styleWeights[UnitTypes::RIDER] = 1.0;
     // riders 5% of the armies' spending: half way to the rare share (10%), so
-    // half the rarity boost, 0.3 x (1 + 2 x 0.5)
+    // half the rarity boost, 0.3 x (1 + 1 x 0.5)
     config.armySpending.assign(UnitTypes::UNIT_TYPE_SIZE, 0.0);
     config.armySpending[UnitTypes::RIDER] = 5;
     config.armySpending[UnitTypes::ARCHER] = 95;
@@ -385,7 +385,7 @@ TEST_CASE("one-sided style games follow the pool's weights; mirrors keep theirs"
         for (const PlayerStyle &s : r.styles) {
             if (s.any()) {
                 CHECK(s.unit == UnitTypes::RIDER);
-                CHECK(s.strength == doctest::Approx(0.6));
+                CHECK(s.strength == doctest::Approx(0.45));
             }
         }
     }
@@ -2162,4 +2162,66 @@ TEST_CASE("a turn's first search is always full, the rest by the full share") {
         CHECK(full == (first ? turns : 0));
         CHECK(later == 0);
     }
+}
+
+TEST_CASE("a styled seat's policy examples leave out its style's own moves") {
+    SelfPlayConfig config;
+    config.search.simulations = 16;
+    config.quickSimulations = 4;
+    config.fullShare = 1.0;
+    config.maxTurns = 6;
+    config.styleMirrorShare = 1.0;
+    // only archers drawn (the armies spend on nothing else): research toward
+    // Archery and training archers are the style's moves
+    config.mirrorWeights.assign(UnitTypes::UNIT_TYPE_SIZE + StyleKinds::STYLE_KIND_SIZE - 1, 0.0);
+    config.mirrorWeights[UnitTypes::ARCHER] = 1.0;
+    std::vector<GameRecord> records = playSession(config, 4, 53);
+    std::vector<std::pair<int, int>> positions;
+    for (std::size_t r = 0; r < records.size(); r++) {
+        for (std::size_t m = 0; m < records[r].moves.size(); m++) {
+            if (!records[r].moves[m].visits.empty()) {
+                positions.push_back({static_cast<int>(r), static_cast<int>(m)});
+            }
+        }
+    }
+    REQUIRE(positions.size() > 20);
+    EncodingConfig enc;
+    const std::size_t b = positions.size(), c = planeCount(enc) * enc.mapSize * enc.mapSize,
+                      a = actionCount(enc), t = targetCount(enc);
+    std::vector<float> planes(b * c), globals(b * globalCount(enc)), policy(b * a), value(b),
+        weight(b), targets(b * t);
+    std::vector<std::uint8_t> legal(b * a), masks(b * t);
+    ExampleArrays out{planes.data(), globals.data(), legal.data(), policy.data(),
+                      value.data(),  weight.data(),  targets.data(), masks.data()};
+    encodeExamples(records, positions, enc, out);
+    int masked = 0, kept = 0;
+    for (std::size_t i = 0; i < b; i++) {
+        const GameRecord &r = records[positions[i].first];
+        Game game = r.start();
+        for (int k = 0; k < positions[i].second; k++) {
+            r.apply(game, k);
+        }
+        const PlayerStyle style = r.styles[game.currentPlayer];
+        REQUIRE(style.unit == UnitTypes::ARCHER);
+        double sum = 0;
+        for (std::size_t s = 0; s < a; s++) {
+            sum += policy[i * a + s];
+        }
+        kept += sum > 0;
+        for (const Command &cmd : game.legalCommands()) {
+            const int slot = encodeCommand(game, cmd, enc);
+            if (slot < 0 || !advancesStyle(game, cmd, style)) {
+                continue;
+            }
+            masked++;
+            CHECK(legal[i * a + slot] == 0);
+            CHECK(policy[i * a + slot] == 0);
+        }
+        // what's left is a distribution over the rest, or nothing at all
+        if (sum > 0) {
+            CHECK(sum == doctest::Approx(1.0));
+        }
+    }
+    CHECK(masked > 0);
+    CHECK(kept > 0);
 }

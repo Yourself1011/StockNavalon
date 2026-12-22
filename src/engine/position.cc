@@ -55,8 +55,9 @@ void Game::canonicalize() {
     for (Player &p : players) {
         p.capital = renumber(p.capital);
     }
-    for (auto &[city, step] : populationQueue) {
-        city = renumber(city);
+    for (PopulationPoint &point : populationQueue) {
+        point.city = renumber(point.city);
+        point.capital = point.capital >= 0 ? renumber(point.capital) : -1;
     }
     units = std::move(alive);
     cities = std::move(sorted);
@@ -183,9 +184,10 @@ std::uint64_t Game::positionHash() const {
 
     // population a level-up holds back, in order, its city by tile
     h.add(static_cast<std::int64_t>(populationQueue.size()));
-    for (auto [city, step] : populationQueue) {
-        h.add(cityTile(city));
-        h.add(step);
+    for (const PopulationPoint &point : populationQueue) {
+        h.add(cityTile(point.city));
+        h.add(point.step);
+        h.add(point.capital >= 0 ? cityTile(point.capital) : -1);
     }
 
     // outcomes fixed from outside (mirrored games)

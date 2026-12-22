@@ -170,37 +170,128 @@ TEST_CASE("connections give the city its point before the capital, last city fir
     CHECK(game.cities[capital].population == 1);
 }
 
-TEST_CASE("an Explorer reward's lighthouse adds its population after what the level-up held back (game)") {
-    // the capital (1,1) and cities east and south of it on roads; the
-    // southern one connects first and levels up, holding back the capital's
-    // point and the eastern city's
-    for (bool last : {true, false}) {
-        CAPTURE(last);
-        Game game = makeFogGame(fieldMap({"2 1 F=", "3 1 F=", "1 2 F=", "1 3 F=", "0 7 FL"}));
-        if (!last) {
-            game.settings.rulesVersion = RuleVersions::EXPLORER_POPULATION_LAST - 1;
+namespace {
+// the capital (1,1) and cities east and south of it on roads, everything
+// explored but (0,7); connecting them, the southern one (the later tile)
+// gets its point first and levels up, holding back the capital's point for
+// it and the eastern city's connection
+Game heldConnections(int rulesVersion, int eastPopulation) {
+    Game game = makeFogGame(fieldMap({"2 1 F=", "3 1 F=", "1 2 F=", "1 3 F=", "0 7 FL"}));
+    game.settings.rulesVersion = rulesVersion;
+    for (int t = 0; t < game.size * game.size; t++) {
+        if (t != game.index(0, 7)) {
+            game.tiles[t].explored |= 1;
         }
-        for (int t = 0; t < game.size * game.size; t++) {
-            if (t != game.index(0, 7)) {
-                game.tiles[t].explored |= 1;
-            }
-        }
+    }
+    int east = game.foundCity(game.index(4, 1), 0);
+    int south = game.foundCity(game.index(1, 4), 0);
+    game.cities[east].population = eastPopulation;
+    game.cities[south].population = 1;
+    game.updateAllConnections();
+    REQUIRE(game.cities[south].pendingRewards == 1);
+    REQUIRE(game.cities[east].population == eastPopulation);
+    return game;
+}
+} // namespace
+
+TEST_CASE("an Explorer reward's walk comes before what the level-up held back, and remakes the connections not applied yet (game)") {
+    // the Explorer finds the lighthouse at (0,7)
+    struct Case {
+        int version, eastPopulation;
+        // the eastern city's population, the capital's, and whether it levels
+        int east, capital;
+        bool capitalLevels;
+    };
+    // the eastern city a point short: the lighthouse's point, then the
+    // eastern connection remade (its point, the capital's, levelling the
+    // capital), the southern one's capital point last; under
+    // EXPLORER_POPULATION_LAST the held ones first, then the lighthouse;
+    // before that, the lighthouse, then the southern capital point, which
+    // levels the capital and holds the eastern city's back
+    for (Case c : {Case{RuleVersions::LATEST, 0, 1, 0, true},
+                   Case{RuleVersions::REWARD_REMAKES_CONNECTIONS - 1, 0, 1, 0, true},
+                   Case{RuleVersions::EXPLORER_POPULATION_LAST - 1, 0, 0, 0, true},
+                   // the eastern city levels from its point: remade first,
+                   // it does before the capital gets any; before, the
+                   // southern city's held capital point came first
+                   Case{RuleVersions::LATEST, 1, 0, 1, false},
+                   Case{RuleVersions::REWARD_REMAKES_CONNECTIONS - 1, 1, 0, 1, false}}) {
+        CAPTURE(c.version);
+        CAPTURE(c.eastPopulation);
+        Game game = heldConnections(c.version, c.eastPopulation);
         int capital = game.players[0].capital;
-        int east = game.foundCity(game.index(4, 1), 0);
-        int south = game.foundCity(game.index(1, 4), 0);
-        game.cities[south].population = 1;
-        game.updateAllConnections();
-        REQUIRE(game.cities[south].pendingRewards == 1);
-        REQUIRE(game.cities[east].population == 0);
-        // the Explorer finds the lighthouse: the capital's point for it comes
-        // after the held ones, so the eastern city gets its point before the
-        // capital levels up (before, the lighthouse's came first, and the
-        // capital levelled up holding the eastern city's back)
+        int east = game.cityAt(game.index(4, 1)), south = game.cityAt(game.index(1, 4));
         game.forced.explored = std::vector<int>{game.index(0, 7)};
         game.apply({CommandTypes::CITYREWARD, game.cities[south].tile, -1, CityRewards::EXPLORER});
         REQUIRE(game.explored(0, game.index(0, 7)));
-        CHECK(game.cities[capital].pendingRewards == 1);
-        CHECK(game.cities[east].population == (last ? 1 : 0));
+        CHECK(game.cities[east].population == c.east);
+        CHECK(game.cities[capital].population == c.capital);
+        CHECK((game.cities[capital].pendingRewards == 1) == c.capitalLevels);
+    }
+}
+
+TEST_CASE("a reward that explores connects what the exploring opened at once, ahead of what was held back (game)") {
+    // the capital (1,1); a city south of it on a road, a point short, and one
+    // at (5,1) whose port route along the top row needs the unexplored (3,0)
+    for (bool remakes : {true, false}) {
+        CAPTURE(remakes);
+        Game game = makeFogGame(fieldMap({"1 2 F=", "1 3 F=", "2 0 W", "3 0 W", "4 0 W"}));
+        if (!remakes) {
+            game.settings.rulesVersion = RuleVersions::REWARD_REMAKES_CONNECTIONS - 1;
+        }
+        game.players[0].techs.set(TechTypes::FISHING);
+        for (int t = 0; t < game.size * game.size; t++) {
+            game.tiles[t].explored |= 1;
+        }
+        game.tiles[game.index(3, 0)].explored &= ~1u;
+        int capital = game.players[0].capital;
+        int east = game.foundCity(game.index(5, 1), 0);
+        int south = game.foundCity(game.index(1, 4), 0);
+        game.cities[east].population = 1;
+        game.cities[south].population = 1;
+        game.placeBuilding(0, game.index(2, 0), ImprovementTypes::PORT);
+        game.placeBuilding(0, game.index(4, 0), ImprovementTypes::PORT);
+        game.updateAllConnections();
+        // the southern city levels up, holding back the capital's point
+        REQUIRE(game.cities[south].pendingRewards == 1);
+        REQUIRE(game.cities[east].connectedFor == -1);
+        game.forced.explored = std::vector<int>{game.index(3, 0)};
+        game.apply({CommandTypes::CITYREWARD, game.cities[south].tile, -1, CityRewards::EXPLORER});
+        REQUIRE(game.explored(0, game.index(3, 0)));
+        CHECK(game.cities[east].connectedFor == 0);
+        // the eastern city's point levels it before the capital gets the
+        // held ones; before, the held ones came first, levelling the capital,
+        // and the connection waited for the command's end
+        CHECK(game.cities[east].pendingRewards == (remakes ? 1 : 0));
+        CHECK(game.cities[capital].pendingRewards == (remakes ? 0 : 1));
+    }
+}
+
+TEST_CASE("the producers around a new building level up column by column from the west (game)") {
+    // a mine at (2,3) of the city at (1,4), a forge of that city south of it
+    // and one of the city at (4,3) east of it: each forge's points level its
+    // city up, and the first holds the other back
+    for (bool byColumn : {true, false}) {
+        CAPTURE(byColumn);
+        Game game = makeGame(fieldMap({"2 3 M"}));
+        if (!byColumn) {
+            game.settings.rulesVersion = RuleVersions::PRODUCERS_BY_COLUMN - 1;
+        }
+        int south = game.foundCity(game.index(1, 4), 0);
+        int east = game.foundCity(game.index(4, 3), 0);
+        game.cities[south].level = 2;
+        game.placeBuilding(0, game.index(2, 4), ImprovementTypes::FORGE);
+        game.placeBuilding(0, game.index(3, 3), ImprovementTypes::FORGE);
+        REQUIRE(game.tiles[game.index(3, 3)].territory == east);
+        REQUIRE(game.tiles[game.index(2, 3)].territory == south);
+        REQUIRE(game.cities[south].population == 0);
+        REQUIRE(game.cities[east].population == 0);
+        // the mine's own 2 go to the southern city, then the forges: the
+        // southern one (the mine's column) first, or before, the eastern one
+        // (the mine's row)
+        game.placeBuilding(0, game.index(2, 3), ImprovementTypes::MINE);
+        CHECK(game.cities[south].pendingRewards == (byColumn ? 1 : 0));
+        CHECK(game.cities[east].pendingRewards == (byColumn ? 0 : 1));
     }
 }
 

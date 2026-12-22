@@ -813,7 +813,7 @@ def test_a_runs_settings_bootstrap_self_play_and_gates(tmp_path):
                                                "--evaluations", "100"]))
     assert turns.turn_search and turns.command_visits == 0 and turns.horizon == 3
     assert turns.count_evaluations and turns.simulations == 100
-    assert turns.replies == pe.Replies.LIKELY_FIRST and turns.backup == pe.Backup.MEAN
+    assert turns.replies == pe.Replies.LIKELY_FIRST and turns.backup == pe.Backup.PBAR_OPPONENT
 
 
 def test_per_side_search_flags_take_one_value_or_one_each():

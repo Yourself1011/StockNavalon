@@ -305,6 +305,37 @@ def ports(rng):
     return setup, favouring(portish, 0.8)
 
 
+def explorers(rng):
+    """Cities to build around (villages captured, the techs for ports, roads,
+    mines, forges and farms, stars), always the Explorer reward: lighthouses
+    its walk finds while a level-up holds back population (connections, a
+    forge levelling up)."""
+    def setup(real, game, seat_of):
+        both = Both(real, game, seat_of)
+        seat = game.current_player
+        for tech in ("Fishing", "Sailing", "Riding", "Roads", "Organization", "Farming",
+                     "Climbing", "Mining", "Smithery"):
+            both.tech(seat, tech)
+        both.stars(seat, 150)
+        x0, y0 = capital(game, seat)
+        villages = sorted((game.distance(game.index(x, y), game.index(x0, y0)), x, y)
+                          for y in range(game.size) for x in range(game.size)
+                          if game.tiles[y * game.size + x].building == pe.ImprovementType.VILLAGE)
+        for _, x, y in villages[:3]:
+            both.capture_village(seat, x, y)
+
+    def choose(rng_, legal):
+        explorer = [i for i, c in enumerate(legal) if c["$type"] == "CityRewardCommand"
+                    and mirror._normal(c["Reward"]) == "explorer"]
+        if explorer:
+            return explorer[0]
+        builds = [i for i, c in enumerate(legal) if c["$type"] == "BuildCommand"]
+        if builds and rng_.random() < 0.85:
+            return rng_.choice(builds)
+        return mirror.random_choice(rng_, legal)
+    return setup, choose
+
+
 def connections(rng):
     """Roads, bridges and ports near the capitals, and captures."""
     def setup(real, game, seat_of):
@@ -551,7 +582,7 @@ def upgrades(rng):
 
 
 SCENARIOS = {f.__name__: f for f in (starvation, embassies, pushes, fights, stomps, boats, ports,
-                                     connections, kills, juggernauts, portkills, cloaks, infiltrations,
+                                     connections, explorers, kills, juggernauts, portkills, cloaks, infiltrations,
                                      upgrades)}
 
 

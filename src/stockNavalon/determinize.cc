@@ -331,10 +331,11 @@ std::optional<Game> sample(const Game &real, int player,
             c = renumber(c);
         }
         // population held back by a level-up: a dropped city's goes with it
-        std::vector<std::pair<int, int>> queue;
-        for (auto [city, step] : g.populationQueue) {
-            if (renumber(city) >= 0) {
-                queue.emplace_back(renumber(city), step);
+        std::vector<Game::PopulationPoint> queue;
+        for (const Game::PopulationPoint &point : g.populationQueue) {
+            if (renumber(point.city) >= 0) {
+                queue.push_back({renumber(point.city), point.step,
+                                 point.capital >= 0 ? renumber(point.capital) : -1});
             }
         }
         g.populationQueue = std::move(queue);

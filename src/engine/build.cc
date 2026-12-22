@@ -150,11 +150,24 @@ void Game::refreshProducer(int tile) {
 }
 
 void Game::refreshProducersAround(int tile) {
-    forEachNeighbour(tile, [&](int n) {
-        if (isProducer(tiles[n].building)) {
-            refreshProducer(n);
+    if (!settings.follows(RuleVersions::PRODUCERS_BY_COLUMN)) {
+        forEachNeighbour(tile, [&](int n) {
+            if (isProducer(tiles[n].building)) {
+                refreshProducer(n);
+            }
+        });
+        return;
+    }
+    // the game's order: column by column from the west
+    int x = tileX(tile), y = tileY(tile);
+    for (int dx = -1; dx <= 1; dx++) {
+        for (int dy = -1; dy <= 1; dy++) {
+            if ((dx || dy) && inBounds(x + dx, y + dy) &&
+                isProducer(tiles[index(x + dx, y + dy)].building)) {
+                refreshProducer(index(x + dx, y + dy));
+            }
         }
-    });
+    }
 }
 
 void Game::placeBuilding(int player, int tile, ImprovementType type) {

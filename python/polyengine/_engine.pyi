@@ -1311,7 +1311,7 @@ class SelfPlayConfig:
     @property
     def style_rarity_boost(self) -> float:
         """
-        a unit style's strength x (1 + this x (1 - its spending share / 10%)): the units the armies neglect pulled harder
+        a unit style's strength x (1 + this x (1 - its spending share / 10%), 1 by default): the units the armies neglect pulled harder
         """
 
     @style_rarity_boost.setter
@@ -2005,7 +2005,7 @@ def play_random_games(games: int, tribes: Sequence[Tribe], type: MapType = MapTy
 
 ENCODING_VERSION: int = 22
 
-RULES_VERSION: int = 90
+RULES_VERSION: int = 92
 
 MAP_TYPE_COUNT: int = 6
 

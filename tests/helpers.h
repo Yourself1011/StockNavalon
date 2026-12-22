@@ -101,9 +101,10 @@ inline void clearUnits(Game &game) {
 // it from a test case
 inline void checkInvariants(const Game &game) {
     // population held back by a level-up names real cities
-    for (auto [city, step] : game.populationQueue) {
-        REQUIRE(city >= 0);
-        REQUIRE(city < static_cast<int>(game.cities.size()));
+    for (const Game::PopulationPoint &point : game.populationQueue) {
+        REQUIRE(point.city >= 0);
+        REQUIRE(point.city < static_cast<int>(game.cities.size()));
+        REQUIRE(point.capital < static_cast<int>(game.cities.size()));
     }
     for (std::size_t t = 0; t < game.tiles.size(); t++) {
         int unit = game.tiles[t].unit;

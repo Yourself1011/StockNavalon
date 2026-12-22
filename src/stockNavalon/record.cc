@@ -698,12 +698,29 @@ void encodeExamples(const std::vector<GameRecord> &records,
             encodeState(game, player, config, out.planes + i * planes,
                         out.globals + i * globals, !record.fog);
             legalMask(game, config, out.legal + i * actions);
+            // a styled seat's moves toward its style (advancesStyle) are left
+            // out of its policy example, as if not legal: no target and no
+            // gradient, so styled games teach how to play, not whether to go
+            // for the style (the search's nudge chose those)
+            const PlayerStyle style = player < static_cast<int>(record.styles.size())
+                                          ? record.styles[player]
+                                          : PlayerStyle{};
+            if (style.any() && !m.visits.empty()) {
+                for (const Command &c : game.legalCommands()) {
+                    if (advancesStyle(game, c, style)) {
+                        if (int slot = encodeCommand(game, c, config); slot >= 0) {
+                            out.legal[i * actions + slot] = 0;
+                        }
+                    }
+                }
+            }
             float *policy = out.policy + i * actions;
             std::fill(policy, policy + actions, 0.0f);
-            double total = 0;
+            double total = 0, all = 0;
             const std::uint8_t *legal = out.legal + i * actions;
             for (const auto &[command, count] : m.visits) {
                 int slot = encodeCommand(game, command, config);
+                all += count;
                 // A move the search found legal in a determinized game can
                 // be illegal in the real one (a hidden unit in the way).
                 // Gumbel search's target weighs every root move, so such
@@ -712,6 +729,11 @@ void encodeExamples(const std::vector<GameRecord> &records,
                     policy[slot] += static_cast<float>(count);
                     total += count;
                 }
+            }
+            if (style.any() && total < STYLE_TARGET_KEPT * all) {
+                // the decision was mostly about the style: no policy example
+                std::fill(policy, policy + actions, 0.0f);
+                total = 0;
             }
             if (total > 0) {
                 for (std::size_t a = 0; a < actions; a++) {

@@ -266,6 +266,10 @@ struct ExampleArrays {
 void encodeSideTargets(const GameRecord &record, int turn, int player,
                        const EncodingConfig &config, float *targets,
                        std::uint8_t *masks);
+// A styled seat's policy examples leave out its style's own moves
+// (advancesStyle), and train no policy at all when less than this share of
+// the target is left
+constexpr double STYLE_TARGET_KEPT = 0.2;
 // Each position's game is replayed to it, so the games are spread over
 // `threads` threads. With `symmetries` (one per position), each example is
 // seen through that symmetry of the map (applySymmetry).

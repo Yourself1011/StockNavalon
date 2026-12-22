@@ -1,5 +1,6 @@
 #include "game.h"
 #include "moveSearch.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <numbers>
@@ -22,7 +23,7 @@ std::array<CityReward, 2> CityRewards::rewardsForLevel(int level) {
 void Game::addPopulation(int city, int amount) {
     if (settings.follows(RuleVersions::POPULATION_STACK)) {
         for (int i = 0; i < std::abs(amount); i++) {
-            populationQueue.emplace_back(city, amount > 0 ? 1 : -1);
+            populationQueue.push_back({city, amount > 0 ? 1 : -1});
         }
         runPopulation();
         return;
@@ -40,7 +41,13 @@ void Game::addPopulation(int city, int amount) {
 void Game::runPopulation() {
     std::size_t done = 0;
     while (done < populationQueue.size() && pendingRewardCity() < 0) {
-        auto [city, step] = populationQueue[done++];
+        PopulationPoint point = populationQueue[done++];
+        int city = point.city, step = point.step;
+        if (point.capital >= 0) {
+            // a connection: the capital's point comes next
+            populationQueue.insert(populationQueue.begin() + static_cast<std::ptrdiff_t>(done),
+                                   PopulationPoint{point.capital, step});
+        }
         City &c = cities[city];
         c.population += step;
         if (c.population >= Rules::populationToLevelUp(c.level)) {
@@ -257,8 +264,14 @@ void Game::updateConnections(int player) {
         int change = target ? Rules::CONNECTION_POPULATION
                             : -Rules::CONNECTION_POPULATION;
         city.connectedFor = target ? player : -1;
-        addPopulation(idx, change);
-        addPopulation(capital, change);
+        if (settings.follows(RuleVersions::REWARD_REMAKES_CONNECTIONS)) {
+            // one entry, so a reward can tell it's not applied yet
+            populationQueue.push_back({idx, change, capital});
+            runPopulation();
+        } else {
+            addPopulation(idx, change);
+            addPopulation(capital, change);
+        }
     }
 }
 
@@ -461,7 +474,8 @@ void Game::train(int city, UnitTypes::UnitType type) {
 void Game::chooseReward(int city, CityReward reward) {
     City &c = cities[city];
     c.pendingRewards--;
-    if (reward == EXPLORER && settings.follows(RuleVersions::EXPLORER_POPULATION_LAST)) {
+    if (reward == EXPLORER && settings.follows(RuleVersions::EXPLORER_POPULATION_LAST) &&
+        !settings.follows(RuleVersions::REWARD_REMAKES_CONNECTIONS)) {
         // the walk comes after what the level-up held back: a lighthouse's
         // population joins the queue behind it
         rewardEffect(city, reward);
@@ -469,9 +483,33 @@ void Game::chooseReward(int city, CityReward reward) {
         return;
     }
     // the reward's own population comes before what the level-up held back
-    std::vector<std::pair<int, int>> held;
+    std::vector<PopulationPoint> held;
     held.swap(populationQueue);
+    auto exploredBy = [&](int player) {
+        int n = 0;
+        for (const Tile &t : tiles) {
+            n += t.exploredBy(player);
+        }
+        return n;
+    };
+    int owner = c.owner, explored = exploredBy(owner);
     rewardEffect(city, reward);
+    if (settings.follows(RuleVersions::REWARD_REMAKES_CONNECTIONS) && exploredBy(owner) > explored) {
+        // exploring rechecks the player's connections at once: the held-back
+        // ones not applied yet aren't made in the game's eyes, so they're
+        // made again with any the exploring opened, in its order, ahead of
+        // the rest
+        std::vector<PopulationPoint> rest;
+        for (const PopulationPoint &p : held) {
+            if (p.capital >= 0 && cities[p.capital].owner == owner) {
+                cities[p.city].connectedFor = p.step > 0 ? -1 : owner;
+            } else {
+                rest.push_back(p);
+            }
+        }
+        held = std::move(rest);
+        connectNow(std::uint32_t{1} << owner);
+    }
     populationQueue.insert(populationQueue.end(), held.begin(), held.end());
     runPopulation();
 }

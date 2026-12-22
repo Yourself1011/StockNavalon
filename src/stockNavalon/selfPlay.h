@@ -160,8 +160,11 @@ struct SelfPlayConfig {
     // swordsmen) as before, and the pull fades as the unit comes into use. A
     // style pulling a fixed strength left the units behind long tech paths
     // unplayed (knight-styled sides trained a knight in 7% of games;
-    // notes/runs.md, 2026-12-19). Strategy styles keep styleStrength.
-    double styleRarityBoost = 2.0;
+    // notes/runs.md, 2026-12-19). Strategy styles keep styleStrength. 1 since
+    // 2026-12-21: at 2 (0.9 for an unused unit) unstyled self-play drifted
+    // toward mind benders, whose sides lost, and candidates lost badly to
+    // older networks.
+    double styleRarityBoost = 1.0;
     static constexpr double STYLE_RARE_SHARE = 0.1;
     // each strategy style's weight in the draw, beside a unit's 1 - share
     double styleStrategyWeight = 1.0;

@@ -682,7 +682,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--style-rarity-boost",
         type=float,
-        default=2.0,
+        default=1.0,
         help="a unit style's strength x (1 + this x (1 - the unit's share of the armies' "
         "spending / 10%%)), so the units the network neglects (knights) are pulled hardest "
         "and ones it plays as before (SelfPlayConfig::styleRarityBoost); 0: off",

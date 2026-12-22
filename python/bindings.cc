@@ -864,7 +864,7 @@ void bindConfigs(nb::module_ &m) {
                 "a side's first searched decision of each turn always gets the full search")
         .def_rw("style_strength", &SelfPlayConfig::styleStrength, "a style game's strength")
         .def_rw("style_rarity_boost", &SelfPlayConfig::styleRarityBoost,
-                "a unit style's strength x (1 + this x (1 - its spending share / 10%)): "
+                "a unit style's strength x (1 + this x (1 - its spending share / 10%), 1 by default): "
                 "the units the armies neglect pulled harder")
         .def_rw("style_strategy_weight", &SelfPlayConfig::styleStrategyWeight,
                 "each strategy style's weight in a style game's draw")

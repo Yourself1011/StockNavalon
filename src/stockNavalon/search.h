@@ -150,9 +150,11 @@ struct SearchConfig {
     // own. PBAR_OPPONENT: that only where the root player's opponent is to
     // move, the visit-weighted mean of the children's values elsewhere. The
     // moves are chosen by these values; the values reported
-    // (SearchResult::values) stay means.
+    // (SearchResult::values) stay means. PBAR_OPPONENT by default since
+    // 2026-12-22: with values from the searcher's view, it leans on the
+    // opponent's best reply, and converted leads better (65% against 50%).
     enum class Backup { MEAN, PBAR, PBAR_OPPONENT };
-    Backup backup = Backup::MEAN;
+    Backup backup = Backup::PBAR_OPPONENT;
     // One node per position in a tree, whichever order of commands reached
     // it (Game::positionHash; notes/design.md section 11): a simulation
     // reaching a position already searched carries on below it, and a move's

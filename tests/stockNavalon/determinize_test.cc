@@ -87,11 +87,11 @@ TEST_CASE("a sample agrees with everything the player knows") {
                 }
                 samples++;
                 checkInvariants(*sample);
-                for (auto [city, step] : sample->populationQueue) {
+                for (auto [city, step, capital] : sample->populationQueue) {
                     REQUIRE(city >= 0);
                     REQUIRE(city < static_cast<int>(sample->cities.size()));
                 }
-                CHECK(sample->cities[sample->populationQueue.at(0).first].tile == mineTile);
+                CHECK(sample->cities[sample->populationQueue.at(0).city].tile == mineTile);
                 PlayerView sampleView = makeView(*sample, player);
                 for (const Unit &u : sample->units) {
                     boats += u.alive && u.owner == q && u.isNaval() &&

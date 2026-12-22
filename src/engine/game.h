@@ -362,7 +362,21 @@ constexpr int BORDER_GROWTH_SPARES_OWN_CONNECTIONS = 89;
 // shouldResetPacifistTask from the full attack's damage; a game against
 // Crazy, a Juggernaut on 3 HP stomping one on 40)
 constexpr int AREA_DAMAGE_COUNTS_FULL_ATTACK = 90;
-constexpr int LATEST = 90;
+// a reward's effects come before what its level-up held back again, the
+// Explorer's walk too (undoing EXPLORER_POPULATION_LAST, which mistook this
+// for it); and a reward that explores tiles remakes the held-back
+// connections not applied yet first, each city then its capital (game: a
+// connection is marked when its ConnectCityAction runs, and exploring runs
+// UpdateCityConnections, which finds them unmarked) (scenarios: a road
+// connecting two cities, the first levelling up, then an Explorer; an
+// Explorer finding a lighthouse with a forge's level-up held back)
+constexpr int REWARD_REMAKES_CONNECTIONS = 91;
+// the producers around a tile level in the game's area order, column by
+// column from the west, each from the north (game: CheckSurroundingArea over
+// GetArea, x outer; two games against Crazy, mines beside two cities'
+// forges; before, row by row)
+constexpr int PRODUCERS_BY_COLUMN = 92;
+constexpr int LATEST = 92;
 } // namespace RuleVersions
 
 struct GameSettings {
@@ -448,9 +462,15 @@ class Game {
     // the players whose city connections are due to be recomputed at the
     // end of the command, a bit each (GAME_CONNECTIONS)
     std::uint32_t connectionsDue = 0;
-    // population points (city, +1 or -1) held back by a level-up waiting on
-    // its reward, in the order they come (POPULATION_STACK)
-    std::vector<std::pair<int, int>> populationQueue;
+    // population points held back by a level-up waiting on its reward, in
+    // the order they come (POPULATION_STACK): a city and +1 or -1; with a
+    // capital (REWARD_REMAKES_CONNECTIONS), a connection not applied yet,
+    // the city's point then the capital's
+    struct PopulationPoint {
+        int city, step, capital = -1;
+        bool operator==(const PopulationPoint &) const = default;
+    };
+    std::vector<PopulationPoint> populationQueue;
     // the tiles on a water route between two ports, anyone's, as of the last
     // time connections were recomputed (GAME_CONNECTIONS; the game's
     // hasRoute)
